@@ -2,6 +2,11 @@
 
 A Blosc2 filter that stores each value of a multichannel integer recording as its difference from the same channel's previous sample, so that HDF5 files of extracellular electrophysiology data can be compressed about as well as with audio codecs or pcodec, at Blosc2's speed.
 
+> [!WARNING]
+> **Do not use deltazz for data that you keep or share.** Its filter ID (37) has not been assigned by the Blosc developers, so files written with it can be read only with this patched build of c-blosc2, and no released version of hdf5plugin, h5py, PyNWB or any other reader can decode them. A future official Blosc2 filter may be assigned the same ID, and readers that include it would then fail on deltazz chunks or decode them incorrectly. The chunk format may also change before the filter is registered. Use deltazz for benchmarking only, and keep the original data.
+
+This is preliminary work from December 2026, tested only on macOS on Apple silicon. The code and this README were written with Claude Opus 5.5 (Anthropic), an AI model, under the author's direction.
+
 On 120 one-second chunks of Neuropixels 1.0 AP-band data (two IBL sessions, four probes), read through h5py on one thread of an Apple M1 Pro:
 
 | Setting | Compression ratio | Encode (MB/s) | Decode (MB/s) |
