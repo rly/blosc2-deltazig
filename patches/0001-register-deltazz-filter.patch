@@ -1,0 +1,45 @@
+--- a/include/blosc2/filters-registry.h
++++ b/include/blosc2/filters-registry.h
+@@ -32,6 +32,8 @@
+     //!< Truncate int precision; positive values in `filters_meta` slot will keep bits;
+     //!< negative values will remove (set to zero) bits.
+     //!< This is similar to @ref BLOSC_TRUNC_PREC, but for integers instead of floating point data.
++    BLOSC_FILTER_DELTAZZ = 37,
++    //!< Local prototype: delta along the first axis of each block, then zigzag.
+ };
+ 
+ void register_filters(void);
+--- a/include/blosc2.h
++++ b/include/blosc2.h
+@@ -226,7 +226,7 @@
+   BLOSC2_GLOBAL_REGISTERED_FILTERS_START = 32,
+   BLOSC2_GLOBAL_REGISTERED_FILTERS_STOP = 159,
+   //!< Blosc-registered filters must be between 32 - 159.
+-  BLOSC2_GLOBAL_REGISTERED_FILTERS = 5,
++  BLOSC2_GLOBAL_REGISTERED_FILTERS = 6,
+   //!< Number of Blosc-registered filters at the moment.
+   BLOSC2_USER_REGISTERED_FILTERS_START = 160,
+   BLOSC2_USER_REGISTERED_FILTERS_STOP = 255,
+--- a/plugins/filters/filters-registry.c
++++ b/plugins/filters/filters-registry.c
+@@ -9,6 +9,7 @@
+ #include "ndcell/ndcell.h"
+ #include "bytedelta/bytedelta.h"
+ #include "int_trunc/int_trunc.h"
++#include "deltazz/deltazz.h"
+ #include "blosc-private.h"
+ #include "blosc2.h"
+ 
+@@ -56,4 +57,12 @@
+   int_trunc.backward = &int_trunc_backward;
+   register_filter_private(&int_trunc);
+ 
++  blosc2_filter deltazz;
++  deltazz.id = BLOSC_FILTER_DELTAZZ;
++  deltazz.name = "deltazz";
++  deltazz.version = 1;
++  deltazz.forward = &deltazz_forward;
++  deltazz.backward = &deltazz_backward;
++  register_filter_private(&deltazz);
++
+ }

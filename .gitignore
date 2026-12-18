@@ -1,0 +1,6 @@
+build/
+python/blosc2_deltazz/lib/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+*.h5

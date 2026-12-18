@@ -1,0 +1,69 @@
+--- a/blosc/b2nd.c
++++ b/blosc/b2nd.c
+@@ -1054,6 +1054,49 @@
+ 
+ 
+ // Setting and getting slices
++/* Copy a whole decompressed 2D chunk, stored block after block (each block in C order), into a C-order
++ * destination of shape (rows, cols), which may be smaller than the padded chunk. Destination rows are
++ * dst_stride items apart. Blocks are visited in groups of 16 along the second axis, row by row, so each
++ * group's part of a destination row is written contiguously and the source is read as 16 sequential
++ * streams. Enabled by setting B2ND_FAST_NARROW_COPY=1. */
++static bool fast_narrow_copy_enabled(void) {
++  const char *v = getenv("B2ND_FAST_NARROW_COPY");
++  return v != NULL && v[0] == '1';
++}
++
++static void scatter_blocks_2d(const uint8_t *data, uint8_t *dst, int32_t ts, const int64_t *extchunkshape,
++                              const int32_t *blockshape, int64_t rows, int64_t cols,
++                              int64_t dst_stride) {
++  const int64_t b0 = blockshape[0], b1 = blockshape[1];
++  const int64_t nby = extchunkshape[1] / b1;
++  const int64_t bnbytes = b0 * b1 * ts;
++  const int64_t G = 16;
++  for (int64_t g0 = 0; g0 < nby; g0 += G) {
++    int64_t g1 = g0 + G < nby ? g0 + G : nby;
++    for (int64_t t = 0; t < rows; ++t) {
++      int64_t bi = t / b0, tt = t % b0;
++      const uint8_t *rowsrc = data + (bi * nby) * bnbytes + tt * b1 * ts;
++      uint8_t *rowdst = dst + t * dst_stride * ts;
++      if (b1 == 1 && ts == 2) {
++        const uint16_t *s16 = (const uint16_t *) rowsrc;
++        uint16_t *d16 = (uint16_t *) rowdst;
++        const int64_t step = b0;  /* elements between consecutive one-column blocks */
++        int64_t gend = g1 < cols ? g1 : cols;
++        for (int64_t bj = g0; bj < gend; ++bj) {
++          d16[bj] = s16[bj * step];
++        }
++      } else {
++        for (int64_t bj = g0; bj < g1; ++bj) {
++          int64_t c0 = bj * b1;
++          if (c0 >= cols) break;
++          int64_t n = (c0 + b1 <= cols ? b1 : cols - c0) * ts;
++          memcpy(rowdst + c0 * ts, rowsrc + bj * bnbytes, (size_t) n);
++        }
++      }
++    }
++  }
++}
++
+ int get_set_slice(void *buffer, int64_t buffersize, const int64_t *start, const int64_t *stop,
+                   const int64_t *shape, b2nd_array_t *array, bool set_slice) {
+   BLOSC_ERROR_NULL(buffer, BLOSC2_ERROR_NULL_POINTER);
+@@ -1349,6 +1392,16 @@
+       }
+ 
+       free(block_maskout);
++    }
++
++    if (!set_slice && !use_compact && ndim == 2 && fast_narrow_copy_enabled() &&
++        start[0] <= chunk_start[0] && stop[0] >= chunk_stop[0] &&
++        start[1] <= chunk_start[1] && stop[1] >= chunk_stop[1] &&
++        start[0] == 0 && start[1] == 0 && update_nchunks == 1) {
++      // The whole chunk is requested into a buffer whose origin is the chunk's origin.
++      scatter_blocks_2d(data, buffer_b, array->sc->typesize, array->extchunkshape, array->blockshape,
++                        chunk_stop[0] - chunk_start[0], chunk_stop[1] - chunk_start[1], shape[1]);
++      continue;
+     }
+ 
+     // Iterate over blocks
