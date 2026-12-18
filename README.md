@@ -20,9 +20,19 @@ Results on more datasets, and the benchmark harness, are in [ephys-lossless-comp
 
 Blosc2 splits each HDF5 chunk into blocks and passes each block through a pipeline of filters before compressing it. deltazz is one such filter. For a block of shape (n0, n1, ..., nk), it replaces every value with its difference from the value `n1 × ... × nk` elements earlier, which for a (time, channels) block is the same channel's previous sample, and keeps the block's first row as it is. It then maps each signed difference to an unsigned value with zigzag encoding (0, −1, 1, −2, 2 become 0, 1, 2, 3, 4), so that small differences of either sign have a high byte of zero. A byte shuffle then groups the high bytes, which compress to almost nothing, and zstd's entropy coder stores the low bytes.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/deltazz-bytes-dark.png"><img src="docs/deltazz-bytes.png" alt="Byte strips of 48 samples of one channel with and without deltazz, and bars of the compressed sizes of one block's high and low bytes: 724 kB with shuffle only and 451 kB with deltazz and shuffle." width="800"></picture>
+
+The high and low bytes of 48 consecutive samples of one channel, and the compressed sizes of the byte streams of one block of 2000 samples by 384 channels, from one second of an IBL Neuropixels AP-band recording (DANDI 000409). Without deltazz, the high byte switches between 0 and 255 as the values cross zero. With deltazz, every high byte is 0, and the high bytes of the whole block are compressed to 96 bytes.
+
 Arithmetic wraps around at the type's width, so the transform is exactly invertible for any input. The filter reads the block shape from Blosc2's B2ND metadata and supports items of 1, 2, 4 and 8 bytes.
 
 Blocks that span all channels are the fastest choice for reading whole chunks. In them, the inverse transform adds whole rows at a time, which the compiler vectorizes, and the blocks are already in the chunk's byte order, so no copy is needed after decompression. Blocks one channel wide compress about as well on AP-band data (and about 4% worse on LF-band data, where a one-channel block of a one-second chunk is only 5 kB) but decode about three times slower.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/deltazz-blocks-dark.png"><img src="docs/deltazz-blocks.png" alt="A chunk of 4 channels by 6 samples split into blocks one channel wide and into one block of all channels, with the position in memory of a sample and of the value it is subtracted from." width="800"></picture>
+
+In both block layouts, the value of channel 2 at sample t3 (blue) is replaced by its difference from the same channel at sample t2 (orange). In blocks one channel wide, that value is the previous one in memory. In a block of all channels, it is one row back, so whole rows can be subtracted at a time.
+
+The figures in this section are made from the benchmark page of [ephys-lossless-compression](https://github.com/rly/ephys-lossless-compression) by its `scripts/readme_figures.py`.
 
 Narrower blocks pay off when a reader decompresses only the blocks it needs, which `decode_slice` does. Reading one channel of ten one-second chunks of a Neuropixels AP-band recording took 102 ms with blocks of 2000 samples by all channels, 35 ms with 64-channel blocks and 18 ms with 16-channel blocks. The HDF5 filter pipeline always decompresses whole chunks, so reads through h5py do not get this benefit, and python-blosc2 (which b2h5py uses for such reads) cannot decode deltazz chunks.
 
