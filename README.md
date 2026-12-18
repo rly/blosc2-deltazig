@@ -5,7 +5,7 @@ A Blosc2 filter that stores each value of a multichannel integer recording as it
 > [!WARNING]
 > **Do not use deltazz for data that you keep or share.** Its filter ID (37) has not been assigned by the Blosc developers, so files written with it can be read only with this patched build of c-blosc2, and no released version of hdf5plugin, h5py, PyNWB or any other reader can decode them. A future official Blosc2 filter may be assigned the same ID, and readers that include it would then fail on deltazz chunks or decode them incorrectly. The chunk format may also change before the filter is registered. Use deltazz for benchmarking only, and keep the original data.
 
-This is preliminary work from December 2026, tested only on macOS on Apple silicon.
+This is preliminary work from December 2026. It has been tested on macOS on Apple silicon and on Linux (gcc, with HDF5 and zstd from conda-forge) on arm64 and on x86-64, the latter under emulation.
 
 deltazz and the code and text of this repository were written with Claude Opus 5.5 (Anthropic), an AI model, under the direction of Ryan Ly.
 
@@ -86,7 +86,7 @@ Datasets are written with direct chunk writes, because the HDF5-Blosc2 filter's 
 ## Limitations
 
 - **The filter ID is not registered.** ID 37 is the next free ID in c-blosc2's range for Blosc-registered filters but has not been assigned by the Blosc developers. Files written with deltazz can be read only with this build. Use them for benchmarking, not for data you share.
-- **Tested only on macOS on Apple silicon.** The build script has an x86-64 branch that has not been run.
+- **Not tested on native x86-64 hardware or on Windows.** The x86-64 tests ran under emulation, so x86-64 speed has not been measured, and on x86-64 the build compiles Blosc2's SSE2 shuffle only, without its AVX2 kernels, which probably makes it slower than an official Blosc2 build there. Chunks written on macOS, Linux arm64 and Linux x86-64 were byte-identical and were decoded identically on each of the others.
 - **Direct chunk writes only.** Ordinary `h5py` writes, and so PyNWB, cannot choose deltazz until the HDF5-Blosc2 filter accepts extra filters in its settings.
 
 ## Tests

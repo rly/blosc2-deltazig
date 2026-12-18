@@ -33,7 +33,7 @@ case "$(uname -s)" in
 esac
 case "$(uname -m)" in
   arm64|aarch64) SIMD="-DSHUFFLE_NEON_ENABLED=1 -flax-vector-conversions" ;;
-  x86_64) SIMD="-DSHUFFLE_SSE2_ENABLED=1 -msse2" ;;  # untested
+  x86_64) SIMD="-DSHUFFLE_SSE2_ENABLED=1 -msse2" ;;  # SSE2 only; Blosc2's AVX2 shuffle kernels are not built
   *) SIMD="" ;;
 esac
 
