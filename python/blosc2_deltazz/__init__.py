@@ -186,14 +186,15 @@ def time_blocks(chunk_shape, rows=2000):
 
     Blosc2 extends a chunk to a whole number of blocks along every dimension and compresses the extension as data.
     Reading and writing an extended chunk is slower than its size alone suggests: in the ephys-lossless-compression
-    benchmark, blocks of 1876 samples by 384 channels, which extend a chunk of 30000 samples by 16, were decoded 15%
-    more slowly than blocks of 1875 samples. The block length is therefore the largest divisor of the chunk length
-    that is at most `rows`. If that divisor is less than rows / 2, as it is for a chunk length that is prime, the
-    chunk is split into ceil(length / rows) blocks of nearly equal length, which extends it by fewer rows than there
-    are blocks.
+    benchmark, blocks of 2000 samples by 128 channels, which extend a chunk of 30175 samples by 6%, were decoded 25%
+    more slowly than blocks of 1775 samples, which divide it. The block length is therefore the largest divisor of
+    the chunk length that is at most `rows`. If that divisor is less than rows / 2, as it is for a chunk length that
+    is prime, the chunk is split into ceil(length / rows) blocks of nearly equal length, which extends it by fewer
+    rows than there are blocks.
 
-    Blocks of 2000 samples by all channels were among the fastest to encode and decode in that benchmark, on
-    recordings of 16 to 384 channels at 20 and 30 kHz, and compressed within 0.2% as well as blocks of whole chunks.
+    Blocks of 2000 samples by all channels were among the fastest to encode and decode in that benchmark, on the
+    recordings whose chunk length 2000 divides (16 to 384 channels at 20 and 30 kHz), and compressed within 0.2% as
+    well as blocks of whole chunks.
     """
     if rows < 1:
         raise ValueError("rows must be at least 1")
@@ -211,8 +212,8 @@ class ModeSampler:
     gave the smaller chunk is used for it and for the chunks that follow, up to the next trial. Encoding then takes
     about 1 + 1 / every times as long as in one fixed mode. Which mode compresses better depends mostly on the
     recording: across the recordings of the ephys-lossless-compression benchmark, choosing the mode for every chunk
-    compressed at most 0.2% better than choosing one mode for the whole recording. Repeated trials let the choice
-    follow a recording whose character changes.
+    compressed at most 0.2% better than choosing one mode for each segment of 10 or 20 seconds. Repeated trials let
+    the choice follow a recording whose character changes.
 
     The result for a chunk depends only on the chunk, its index and the last trial at or before that index, so
     encoding the same chunk again at the same index gives the same frame. Chunks are expected in increasing index
@@ -257,8 +258,8 @@ def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZ
     full chunk shape, as the HDF5-Blosc2 filter expects. filters_meta is as in :func:`encode_chunk`, and also accepts
     Deltazz.SAMPLED at the position of Filter.DELTAZZ, which chooses the deltazz mode with a :class:`ModeSampler`
     that tries both modes on every trial_every-th chunk, in the order in which chunks are written (C order of the
-    chunk grid). With filters_meta None, Deltazz.SAMPLED is used if filters
-    include Filter.DELTAZZ, and 0 for every other filter.
+    chunk grid). With filters_meta None, Deltazz.SAMPLED is used if filters include Filter.DELTAZZ, and 0 for every
+    other filter.
     """
     data = np.asarray(data)
     if blocks is None:
