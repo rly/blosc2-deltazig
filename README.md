@@ -30,7 +30,7 @@ Blocks that span all channels are the fastest choice. In them, the inverse trans
 - `patches/0001-register-deltazz-filter.patch`: registers the filter in c-blosc2 under ID 37.
 - `patches/0002-b2nd-fast-narrow-block-copy.patch`: an optional faster copy of decompressed blocks into the chunk, for blocks narrower than the chunk, turned on by the environment variable `B2ND_FAST_NARROW_COPY=1`. It speeds up reads of one-channel blocks by about 50% and is not needed for blocks that span all channels.
 - `src/b2chunk.c`: functions that compress one chunk into the B2ND frame that the HDF5-Blosc2 filter stores, with a block shape and filter pipeline chosen by the caller, decompress a frame through the same calls as the filter, and report the block shape that the filter chooses by itself.
-- `python/blosc2_deltazz/`: a Python wrapper to write HDF5 datasets with the encoder and to point HDF5 at the plugin.
+- `python/blosc2_deltazz/`: a Python wrapper to write HDF5 datasets with the encoder, to point HDF5 at the plugin, and to compress and decompress single chunks without HDF5 (as the benchmark does).
 - `build.sh`: builds everything from hdf5plugin 7.1.0's vendored copies of c-blosc2 (3.3.2), the HDF5-Blosc2 filter and lz4, with the two patches applied.
 
 ## Build and use
@@ -64,7 +64,7 @@ Datasets are written with direct chunk writes, because the HDF5-Blosc2 filter's 
 
 ## Tests
 
-`tests/test_roundtrip.py` writes data with several block shapes (time-major, one-channel, channel groups, padded blocks), item sizes and value ranges, reads it back through HDF5, and checks it is unchanged, with the fast copy off and on. One test checks that the difference is taken along time, by comparing sizes with and without the filter. Each test was checked by breaking the code it covers (the inverse transform, the stride, the fast copy) and confirming that it failed.
+`tests/test_roundtrip.py` writes data with several block shapes (time-major, one-channel, channel groups, padded blocks), item sizes and value ranges, reads it back through HDF5, and checks it is unchanged, with the fast copy off and on. One test checks that the difference is taken along time, by comparing sizes with and without the filter. Other tests check that single chunks are decoded correctly without HDF5, and that the block shape computed by `default_blocks` is the one the HDF5-Blosc2 filter writes. Each test was checked by breaking the code it covers (the inverse transform, the stride, the fast copy, the block-shape search) and confirming that it failed.
 
 ## License
 
