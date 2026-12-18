@@ -24,7 +24,7 @@ The ratio is the total size of the chunks divided by their total compressed size
 
 ¹ The pcodec times include the transposes to and from channel-major order.
 
-Results on more datasets, and the benchmark harness, are in [ephys-lossless-compression](https://github.com/rly/ephys-lossless-compression).
+Results on more datasets are on the [benchmark page](https://rly.github.io/ephys-lossless-compression/), and the benchmark harness is in [ephys-lossless-compression](https://github.com/rly/ephys-lossless-compression).
 
 ## How it works
 
