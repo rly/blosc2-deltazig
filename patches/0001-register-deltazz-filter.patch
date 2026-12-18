@@ -1,11 +1,12 @@
 --- a/include/blosc2/filters-registry.h
 +++ b/include/blosc2/filters-registry.h
-@@ -32,6 +32,8 @@
+@@ -32,6 +32,9 @@
      //!< Truncate int precision; positive values in `filters_meta` slot will keep bits;
      //!< negative values will remove (set to zero) bits.
      //!< This is similar to @ref BLOSC_TRUNC_PREC, but for integers instead of floating point data.
 +    BLOSC_FILTER_DELTAZZ = 37,
-+    //!< Local prototype: delta along the first axis of each block, then zigzag.
++    //!< Local prototype: delta along the first axis of each block, optionally a Haar transform across each row
++    //!< (meta 1), then zigzag.
  };
  
  void register_filters(void);

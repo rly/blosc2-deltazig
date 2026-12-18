@@ -3,7 +3,8 @@
 The filter replaces each value with its difference from the value one step back along the first axis of its Blosc2
 block, then zigzag-encodes the difference. For a (time, channels) recording stored in blocks that span all channels,
 that is each channel's difference from its previous sample. A byte shuffle and zstd then store the small differences
-compactly.
+compactly. The filter's meta value (see :class:`Deltazz`) can add an integer Haar transform across each row of
+differences, which removes signals shared by neighboring channels.
 
 Reading: set the environment variable HDF5_PLUGIN_PATH to :data:`PLUGIN_DIR` before h5py first uses a Blosc2
 dataset, and do not import hdf5plugin in the same process, so that HDF5 loads this build of the Blosc2 filter, which
@@ -22,14 +23,16 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["PLUGIN_DIR", "CHUNK_LIB", "BLOSC2_HDF5_FILTER_ID", "Codec", "Filter", "use_plugin", "encode_chunk",
-           "decode_chunk", "decode_slice", "default_blocks", "stored_blocks", "write_dataset"]
+__all__ = ["PLUGIN_DIR", "CHUNK_LIB", "BLOSC2_HDF5_FILTER_ID", "Codec", "Filter", "Deltazz", "ModeSampler",
+           "use_plugin", "encode_chunk", "decode_chunk", "decode_slice", "default_blocks", "stored_blocks",
+           "write_dataset"]
 
 _LIB = Path(__file__).parent / "lib"
 _EXT = "dylib" if sys.platform == "darwin" else "so"
 PLUGIN_DIR = _LIB / "plugin"
 CHUNK_LIB = _LIB / f"libb2chunk.{_EXT}"
 BLOSC2_HDF5_FILTER_ID = 32026
+_B2ND_MAX_DIM = 16  # B2ND_MAX_DIM in c-blosc2's b2nd.h
 
 
 class Codec:
@@ -40,6 +43,25 @@ class Filter:
     NOFILTER, SHUFFLE, BITSHUFFLE, DELTA, TRUNC_PREC = 0, 1, 2, 3, 4
     BYTEDELTA = 35
     DELTAZZ = 37
+
+
+class Deltazz:
+    """Meta values of the deltazz filter, given in ``filters_meta`` at the position of ``Filter.DELTAZZ``.
+
+    TIME takes the difference along the first axis of each block. TIME_HAAR then applies an integer Haar transform
+    across each row of differences (all elements of a block that share one index along the first axis), so that a
+    signal shared by neighboring channels is stored once. It helps when neighboring channels carry a common signal, as
+    in the LF band of Neuropixels recordings, and can lose a few percent otherwise. The mode is stored in each chunk,
+    so a dataset can mix them.
+
+    Two further values choose the mode while encoding. AUTO, accepted by :func:`encode_chunk` and
+    :func:`write_dataset`, compresses each chunk with both modes and keeps the smaller, which doubles the encoding
+    time. SAMPLED, accepted by :func:`write_dataset`, tries both modes on some chunks only (see :class:`ModeSampler`).
+    """
+    TIME = 0
+    TIME_HAAR = 1
+    AUTO = "auto"
+    SAMPLED = "sampled"
 
 
 def use_plugin():
@@ -77,20 +99,31 @@ def encode_chunk(chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filter
                  clevel=1):
     """Compress one chunk into a Blosc2 B2ND frame, the form the HDF5-Blosc2 filter stores, single-threaded.
 
-    blocks is the Blosc2 block shape; filters (at most 6) run in order before the codec.
+    blocks is the Blosc2 block shape; filters (at most 6) run in order before the codec, each with the meta value at
+    the same position of filters_meta (0 if omitted). At the position of Filter.DELTAZZ, Deltazz.AUTO compresses the
+    chunk with Deltazz.TIME and with Deltazz.TIME_HAAR and returns the smaller frame.
     """
     chunk = np.ascontiguousarray(chunk)
     if len(blocks) != chunk.ndim:
         raise ValueError("blocks must have one entry per chunk dimension")
     if len(filters) > 6:
         raise ValueError("Blosc2 allows at most 6 filters")
+    meta = list(filters_meta or [])
+    if Deltazz.SAMPLED in meta:
+        raise ValueError("Deltazz.SAMPLED chooses a mode over a sequence of chunks; use write_dataset or ModeSampler")
+    if Deltazz.AUTO in meta:
+        i = meta.index(Deltazz.AUTO)
+        if i >= len(filters) or filters[i] != Filter.DELTAZZ:
+            raise ValueError("Deltazz.AUTO must be at the position of Filter.DELTAZZ in filters")
+        frames = [encode_chunk(chunk, blocks, filters, meta[:i] + [mode] + meta[i + 1:], codec, clevel)
+                  for mode in (Deltazz.TIME, Deltazz.TIME_HAAR)]
+        return min(frames, key=len)
     shape = np.array(chunk.shape, dtype=np.int64)
     bs = np.array(blocks, dtype=np.int32)
     f = np.zeros(6, np.uint8)
     f[:len(filters)] = filters
     m = np.zeros(6, np.uint8)
-    if filters_meta is not None:
-        m[:len(filters_meta)] = filters_meta
+    m[:len(meta)] = meta
     out = ctypes.POINTER(ctypes.c_uint8)()
     lib = _chunk_lib()
     n = lib.b2enc(chunk.ctypes.data, chunk.nbytes, chunk.ndim, shape.ctypes.data, bs.ctypes.data,
@@ -117,6 +150,9 @@ def decode_chunk(buf, shape, dtype):
 
 def decode_slice(buf, start, stop, dtype):
     """Decompress the region [start, stop) of one B2ND frame, from only the Blosc2 blocks that overlap it."""
+    ndim = len(stored_blocks(buf))
+    if len(start) != ndim or len(stop) != ndim:
+        raise ValueError(f"start and stop must have one entry per dimension of the frame ({ndim})")
     lo = np.array(start, np.int64)
     hi = np.array(stop, np.int64)
     out = np.empty(tuple(hi - lo), dtype=dtype)
@@ -128,7 +164,7 @@ def decode_slice(buf, start, stop, dtype):
 
 def stored_blocks(buf):
     """The block shape stored in a B2ND frame."""
-    bs = np.zeros(8, np.int32)
+    bs = np.zeros(_B2ND_MAX_DIM, np.int32)
     n = _chunk_lib().b2blocks(buf, len(buf), bs.ctypes.data)
     if n < 0:
         raise RuntimeError("not a B2ND frame")
@@ -145,23 +181,84 @@ def default_blocks(chunk_shape, dtype, codec=Codec.ZSTD, clevel=5):
     return tuple(int(b) for b in bs)
 
 
+class ModeSampler:
+    """Choose the deltazz mode for a sequence of chunks by trying both modes on some of them.
+
+    The chunk at position index is compressed in both modes when index is a multiple of every, and the mode that
+    gave the smaller chunk is used for it and for the chunks that follow, up to the next trial. Encoding then takes
+    about 1 + 1 / every times as long as in one fixed mode. Which mode compresses better depends mostly on the
+    recording: across the recordings of the ephys-lossless-compression benchmark, choosing the mode for every chunk
+    compressed at most 0.2% better than choosing one mode for the whole recording. Repeated trials let the choice
+    follow a recording whose character changes.
+
+    The result for a chunk depends only on the chunk, its index and the last trial at or before that index, so
+    encoding the same chunk again at the same index gives the same frame. Chunks are expected in increasing index
+    order, starting at 0.
+    """
+
+    def __init__(self, every=64):
+        if every < 1:
+            raise ValueError("every must be at least 1")
+        self.every = every
+        self.mode = Deltazz.TIME
+
+    def encode(self, index, chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None,
+               codec=Codec.ZSTD, clevel=1):
+        """Compress one chunk as :func:`encode_chunk` does, with the deltazz mode chosen by this sampler.
+
+        The entry of filters_meta at the position of Filter.DELTAZZ is replaced by the chosen mode.
+        """
+        filters = list(filters)
+        if Filter.DELTAZZ not in filters:
+            raise ValueError("ModeSampler needs Filter.DELTAZZ in filters")
+        i = filters.index(Filter.DELTAZZ)
+        meta = list(filters_meta or [])
+        meta += [0] * (len(filters) - len(meta))
+
+        def enc(mode):
+            meta[i] = mode
+            return encode_chunk(chunk, blocks, filters, meta, codec, clevel)
+
+        if index % self.every == 0:
+            frames = {mode: enc(mode) for mode in (Deltazz.TIME, Deltazz.TIME_HAAR)}
+            self.mode = min(frames, key=lambda mode: len(frames[mode]))
+            return frames[self.mode]
+        return enc(self.mode)
+
+
 def write_dataset(group, name, data, chunks, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None,
-                  codec=Codec.ZSTD, clevel=1):
+                  codec=Codec.ZSTD, clevel=1, trial_every=64):
     """Create group[name] holding data, chunked as chunks, every chunk written directly in Blosc2 B2ND form.
 
-    Edge chunks are padded with zeros to the full chunk shape, as the HDF5-Blosc2 filter expects.
+    Edge chunks are padded with zeros to the full chunk shape, as the HDF5-Blosc2 filter expects. filters_meta is as
+    in :func:`encode_chunk`, and also accepts Deltazz.SAMPLED at the position of Filter.DELTAZZ, which chooses the
+    deltazz mode with a :class:`ModeSampler` that tries both modes on every trial_every-th chunk, in the order in
+    which chunks are written (C order of the chunk grid). With filters_meta None, Deltazz.SAMPLED is used if filters
+    include Filter.DELTAZZ, and 0 for every other filter.
     """
     data = np.asarray(data)
+    filters = list(filters)
+    meta = list(filters_meta or [])
+    if filters_meta is None and Filter.DELTAZZ in filters:
+        meta = [0] * len(filters)
+        meta[filters.index(Filter.DELTAZZ)] = Deltazz.SAMPLED
+    sampler = ModeSampler(trial_every) if Deltazz.SAMPLED in meta else None
+    if sampler is not None and (Filter.DELTAZZ not in filters or meta.index(Deltazz.SAMPLED) !=
+                                filters.index(Filter.DELTAZZ)):
+        raise ValueError("Deltazz.SAMPLED must be at the position of Filter.DELTAZZ in filters")
     d = group.create_dataset(name, shape=data.shape, dtype=data.dtype, chunks=tuple(chunks),
                              compression=BLOSC2_HDF5_FILTER_ID, compression_opts=(0, 0, 0, 0, clevel, 1, codec))
     grid = [range(0, s, c) for s, c in zip(data.shape, chunks)]
-    for origin in np.stack(np.meshgrid(*grid, indexing="ij"), -1).reshape(-1, data.ndim):
+    for index, origin in enumerate(np.stack(np.meshgrid(*grid, indexing="ij"), -1).reshape(-1, data.ndim)):
         sl = tuple(slice(o, min(o + c, s)) for o, c, s in zip(origin, chunks, data.shape))
         part = data[sl]
         if part.shape != tuple(chunks):
             full = np.zeros(chunks, dtype=data.dtype)
             full[tuple(slice(0, p) for p in part.shape)] = part
             part = full
-        d.id.write_direct_chunk(tuple(int(o) for o in origin),
-                                encode_chunk(part, blocks, filters, filters_meta, codec, clevel))
+        if sampler is not None:
+            frame = sampler.encode(index, part, blocks, filters, meta, codec, clevel)
+        else:
+            frame = encode_chunk(part, blocks, filters, meta, codec, clevel)
+        d.id.write_direct_chunk(tuple(int(o) for o in origin), frame)
     return d

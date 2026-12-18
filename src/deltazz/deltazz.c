@@ -1,15 +1,31 @@
 /*********************************************************************
-  Delta along the first axis of each block, then zigzag (local prototype, not a registered Blosc filter).
+  Delta along the first axis of each block, optionally an integer Haar transform across each row, then zigzag
+  (local prototype, not a registered Blosc filter).
   License: BSD 3-Clause (see LICENSE).
 
-  For a block of shape (n0, n1, ..., nk) stored in C order, each element is replaced by its difference from the
-  element one step back along the first axis, `stride` = n1 * ... * nk elements earlier; the first row is kept as
-  is. The signed difference is then zigzag-encoded so that small negative and positive differences both become
-  small unsigned values with zero high bytes, which a following byte shuffle and entropy coder store compactly.
-  Arithmetic wraps modulo 2^(8 * typesize), so the transform is exactly invertible for any input.
+  For a block of shape (n0, n1, ..., nk) stored in C order, a row is the `stride` = n1 * ... * nk elements that share
+  one index along the first axis. Each element is replaced by its difference from the element one row earlier; the
+  first row is kept as is. Arithmetic wraps modulo 2^(8 * typesize), so the transform is exactly invertible for any
+  input.
 
-  The block shape is read from the "b2nd" metalayer; without it, the stride is 1 (delta along the whole block).
-  `meta` is unused. Supported typesizes: 1, 2, 4, 8.
+  `meta` selects what follows the difference:
+    0  nothing.
+    1  an integer Haar transform (the S-transform, a lifting scheme) across each row of differences, repeated on the
+       low-pass half until one value is left. For a (time, channels) block, a signal shared by neighboring channels
+       goes into a few low-pass values, and the other values hold differences between neighboring channels.
+  Other values are rejected, so that data written by a later version with a new mode is not decoded wrongly.
+
+  Finally every value is zigzag-encoded, so that small negative and positive values both become small unsigned values
+  with zero high bytes, which a following byte shuffle and entropy coder store compactly.
+
+  The block shape is read from the "b2nd" metalayer of the super-chunk. Without it, the filter fails: the stride
+  is not stored in the chunk itself, so a chunk taken out of its B2ND array cannot be decoded correctly.
+  Supported typesizes: 1, 2, 4, 8.
+
+  Layout of a row after the Haar transform: a level of length n pairs elements (2j, 2j + 1) for j < m = n / 2 into a
+  low value l = e + (h >> 1) and a high value h = o - e (e even, o odd, >> an arithmetic shift). High values go to
+  positions [n - m, n), low values to [0, m), and an unpaired last element (n odd) to position m. The next level
+  transforms the first m + (n & 1) positions.
 **********************************************************************/
 
 #include "deltazz.h"
@@ -18,14 +34,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { DELTAZZ_TIME = 0, DELTAZZ_TIME_HAAR = 1 };
+
+/* Elements per row of a block, from the "b2nd" metalayer, or -1 if there is none. */
 static int32_t block_stride(blosc2_schunk *schunk) {
   if (schunk == NULL) {
-    return 1;
+    return -1;
   }
   uint8_t *smeta;
   int32_t smeta_len;
   if (blosc2_meta_get(schunk, "b2nd", &smeta, &smeta_len) < 0) {
-    return 1;
+    return -1;
   }
   int8_t ndim;
   int64_t shape[B2ND_MAX_DIM];
@@ -34,7 +53,7 @@ static int32_t block_stride(blosc2_schunk *schunk) {
   int rc = b2nd_deserialize_meta(smeta, smeta_len, &ndim, shape, chunkshape, blockshape, NULL, NULL);
   free(smeta);
   if (rc < 0 || ndim < 1) {
-    return 1;
+    return -1;
   }
   int32_t stride = 1;
   for (int i = 1; i < ndim; ++i) {
@@ -43,12 +62,29 @@ static int32_t block_stride(blosc2_schunk *schunk) {
   return stride;
 }
 
-/* Forward: zigzag(x[i] - x[i - s]); the first s items are zigzag(x[i]). Backward: running sums along the first
-   axis. Stride 1 keeps the running sum in a register; other strides process one row of s items at a time, so the
-   inner loop has no loop-carried dependency and can be vectorized. */
+/* Lengths of the Haar levels of a row of s elements; returns their number. */
+static int haar_levels(int64_t s, int64_t *ns) {
+  int L = 0;
+  for (int64_t n = s; n >= 2; n = n / 2 + (n & 1)) {
+    ns[L++] = n;
+  }
+  return L;
+}
+
+/* Time difference without Haar. Forward: zigzag(x[i] - x[i - s]); the first s items are zigzag(x[i]). Backward:
+   running sums along the first axis. Stride 1 keeps the running sum in a register; other strides process one row of
+   s items at a time, so the inner loop has no loop-carried dependency and can be vectorized.
+
+   With Haar, each level is a separate function with restrict pointers to distinct buffers, so that the compiler can
+   vectorize it with interleaving loads and stores. The forward transform fuses the time difference into the first
+   level and writes zigzagged high values straight to the output; the backward transform unzigzags high values as it
+   reads them and fuses the running sum into the last level. Low values pass between levels in two scratch buffers
+   of s / 2 + 1 items. */
 #define DELTAZZ_IMPL(U, BITS)                                                                       \
   static inline U zz_##BITS(U v) { return (U) ((v << 1) ^ (U) -(v >> (BITS - 1))); }                \
   static inline U unzz_##BITS(U u) { return (U) ((u >> 1) ^ (U) -(u & 1)); }                         \
+  /* Arithmetic shift right by one, on the two's complement value held in U. */                     \
+  static inline U asr1_##BITS(U v) { return (U) ((v >> 1) | (v & ((U) 1 << (BITS - 1)))); }          \
   static void fwd_##BITS(const uint8_t *in, uint8_t *out, int64_t n, int64_t s) {                    \
     const U *restrict x = (const U *) in;                                                            \
     U *restrict u = (U *) out;                                                                       \
@@ -74,6 +110,89 @@ static int32_t block_stride(blosc2_schunk *schunk) {
       for (int64_t j = 0; j < s; ++j) cur[j] = (U) (prev[j] + unzz_##BITS(uu[j]));                    \
     }                                                                                                \
     for (int64_t i = r; i < n; ++i) x[i] = (U) (x[i - s] + unzz_##BITS(u[i]));                       \
+  }                                                                                                  \
+  /* First forward level, on the difference of row x from row p (p NULL: from zero). */              \
+  static void hfwd0_##BITS(const U *restrict x, const U *restrict p, U *restrict lo,                 \
+                           U *restrict hi, int64_t m) {                                              \
+    if (p) {                                                                                         \
+      for (int64_t j = 0; j < m; ++j) {                                                              \
+        U e = (U) (x[2 * j] - p[2 * j]), h = (U) (x[2 * j + 1] - p[2 * j + 1] - e);                  \
+        hi[j] = zz_##BITS(h);                                                                        \
+        lo[j] = (U) (e + asr1_##BITS(h));                                                            \
+      }                                                                                              \
+    } else {                                                                                         \
+      for (int64_t j = 0; j < m; ++j) {                                                              \
+        U e = x[2 * j], h = (U) (x[2 * j + 1] - e);                                                  \
+        hi[j] = zz_##BITS(h);                                                                        \
+        lo[j] = (U) (e + asr1_##BITS(h));                                                            \
+      }                                                                                              \
+    }                                                                                                \
+  }                                                                                                  \
+  static void hfwd_##BITS(const U *restrict a, U *restrict lo, U *restrict hi, int64_t m) {          \
+    for (int64_t j = 0; j < m; ++j) {                                                                \
+      U e = a[2 * j], h = (U) (a[2 * j + 1] - e);                                                    \
+      hi[j] = zz_##BITS(h);                                                                          \
+      lo[j] = (U) (e + asr1_##BITS(h));                                                              \
+    }                                                                                                \
+  }                                                                                                  \
+  static void hbwd_##BITS(const U *restrict lo, const U *restrict hi, U *restrict a, int64_t m) {    \
+    for (int64_t j = 0; j < m; ++j) {                                                                \
+      U h = unzz_##BITS(hi[j]), e = (U) (lo[j] - asr1_##BITS(h));                                    \
+      a[2 * j] = e;                                                                                  \
+      a[2 * j + 1] = (U) (h + e);                                                                    \
+    }                                                                                                \
+  }                                                                                                  \
+  /* Last backward level, adding row p (p NULL: nothing). */                                         \
+  static void hbwd0_##BITS(const U *restrict lo, const U *restrict hi, const U *restrict p,          \
+                           U *restrict x, int64_t m) {                                               \
+    if (p) {                                                                                         \
+      for (int64_t j = 0; j < m; ++j) {                                                              \
+        U h = unzz_##BITS(hi[j]), e = (U) (lo[j] - asr1_##BITS(h));                                  \
+        x[2 * j] = (U) (e + p[2 * j]);                                                               \
+        x[2 * j + 1] = (U) (h + e + p[2 * j + 1]);                                                   \
+      }                                                                                              \
+    } else {                                                                                         \
+      hbwd_##BITS(lo, hi, x, m);                                                                     \
+    }                                                                                                \
+  }                                                                                                  \
+  static void hfwd_rows_##BITS(const uint8_t *in, uint8_t *out, int64_t rows, int64_t s, U *buf) {   \
+    const U *x = (const U *) in;                                                                     \
+    U *u = (U *) out;                                                                                \
+    int64_t half = s / 2 + 1;                                                                        \
+    for (int64_t r = 0; r < rows; ++r) {                                                             \
+      const U *xr = x + r * s, *p = r ? xr - s : NULL;                                               \
+      U *o = u + r * s, *lo = buf, *nx = buf + half;                                                 \
+      int64_t n = s, m = n / 2;                                                                      \
+      hfwd0_##BITS(xr, p, lo, o + (n - m), m);                                                       \
+      if (n & 1) lo[m] = (U) (xr[n - 1] - (p ? p[n - 1] : 0));                                       \
+      for (n = m + (n & 1); n >= 2; n = m + (n & 1)) {                                               \
+        m = n / 2;                                                                                   \
+        hfwd_##BITS(lo, nx, o + (n - m), m);                                                         \
+        if (n & 1) nx[m] = lo[n - 1];                                                                \
+        U *t = lo; lo = nx; nx = t;                                                                  \
+      }                                                                                              \
+      o[0] = zz_##BITS(lo[0]);                                                                       \
+    }                                                                                                \
+  }                                                                                                  \
+  static void hbwd_rows_##BITS(const uint8_t *in, uint8_t *out, int64_t rows, int64_t s, U *buf) {   \
+    const U *u = (const U *) in;                                                                     \
+    U *x = (U *) out;                                                                                \
+    int64_t half = s / 2 + 1, ns[64];                                                                \
+    int L = haar_levels(s, ns);                                                                      \
+    for (int64_t r = 0; r < rows; ++r) {                                                             \
+      const U *ur = u + r * s;                                                                       \
+      U *xr = x + r * s, *p = r ? xr - s : NULL, *lo = buf, *nx = buf + half;                        \
+      lo[0] = unzz_##BITS(ur[0]);                                                                    \
+      for (int k = L - 1; k >= 1; --k) {                                                             \
+        int64_t n = ns[k], m = n / 2;                                                                \
+        hbwd_##BITS(lo, ur + (n - m), nx, m);                                                        \
+        if (n & 1) nx[n - 1] = lo[m];                                                                \
+        U *t = lo; lo = nx; nx = t;                                                                  \
+      }                                                                                              \
+      int64_t n = ns[0], m = n / 2;                                                                  \
+      hbwd0_##BITS(lo, ur + (n - m), p, xr, m);                                                      \
+      if (n & 1) xr[n - 1] = (U) (lo[m] + (p ? p[n - 1] : 0));                                       \
+    }                                                                                                \
   }
 
 DELTAZZ_IMPL(uint8_t, 8)
@@ -82,17 +201,42 @@ DELTAZZ_IMPL(uint32_t, 32)
 DELTAZZ_IMPL(uint64_t, 64)
 
 static int run(const uint8_t *input, uint8_t *output, int32_t length, int32_t typesize, int32_t stride,
-               int forward) {
+               uint8_t mode, int forward) {
   if (typesize != 1 && typesize != 2 && typesize != 4 && typesize != 8) {
     BLOSC_TRACE_ERROR("deltazz supports typesizes 1, 2, 4 and 8, not %d", typesize);
     return BLOSC2_ERROR_FAILURE;
   }
+  if (stride < 1) {
+    BLOSC_TRACE_ERROR("deltazz needs the block shape from the b2nd metalayer of a super-chunk");
+    return BLOSC2_ERROR_FAILURE;
+  }
+  if (mode != DELTAZZ_TIME && mode != DELTAZZ_TIME_HAAR) {
+    BLOSC_TRACE_ERROR("deltazz mode %d is not supported by this version", mode);
+    return BLOSC2_ERROR_FAILURE;
+  }
   int64_t n = length / typesize;
-  switch (typesize) {
-    case 1: (forward ? fwd_8 : bwd_8)(input, output, n, stride); break;
-    case 2: (forward ? fwd_16 : bwd_16)(input, output, n, stride); break;
-    case 4: (forward ? fwd_32 : bwd_32)(input, output, n, stride); break;
-    default: (forward ? fwd_64 : bwd_64)(input, output, n, stride); break;
+  int64_t rows = n / stride;
+  /* B2ND blocks always hold whole rows. A buffer that does not (which the filter only sees outside B2ND) is
+     differenced without Haar, in both directions alike. */
+  if (mode == DELTAZZ_TIME || stride < 2 || rows == 0 || n % stride != 0) {
+    switch (typesize) {
+      case 1: (forward ? fwd_8 : bwd_8)(input, output, n, stride); break;
+      case 2: (forward ? fwd_16 : bwd_16)(input, output, n, stride); break;
+      case 4: (forward ? fwd_32 : bwd_32)(input, output, n, stride); break;
+      default: (forward ? fwd_64 : bwd_64)(input, output, n, stride); break;
+    }
+  } else {
+    void *buf = malloc((size_t) (stride / 2 + 1) * 2 * typesize);
+    if (buf == NULL) {
+      return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+    switch (typesize) {
+      case 1: (forward ? hfwd_rows_8 : hbwd_rows_8)(input, output, rows, stride, buf); break;
+      case 2: (forward ? hfwd_rows_16 : hbwd_rows_16)(input, output, rows, stride, buf); break;
+      case 4: (forward ? hfwd_rows_32 : hbwd_rows_32)(input, output, rows, stride, buf); break;
+      default: (forward ? hfwd_rows_64 : hbwd_rows_64)(input, output, rows, stride, buf); break;
+    }
+    free(buf);
   }
   // Trailing bytes that do not form a whole item are copied unchanged.
   int32_t rest = length - (int32_t) (n * typesize);
@@ -104,16 +248,12 @@ static int run(const uint8_t *input, uint8_t *output, int32_t length, int32_t ty
 
 int deltazz_forward(const uint8_t *input, uint8_t *output, int32_t length, uint8_t meta,
                     blosc2_cparams *cparams, uint8_t id) {
-  BLOSC_UNUSED_PARAM(meta);
   BLOSC_UNUSED_PARAM(id);
-  return run(input, output, length, cparams->typesize, block_stride(cparams->schunk), 1);
+  return run(input, output, length, cparams->typesize, block_stride(cparams->schunk), meta, 1);
 }
 
 int deltazz_backward(const uint8_t *input, uint8_t *output, int32_t length, uint8_t meta,
                      blosc2_dparams *dparams, uint8_t id) {
-  BLOSC_UNUSED_PARAM(meta);
   BLOSC_UNUSED_PARAM(id);
-  blosc2_schunk *schunk = dparams->schunk;
-  int32_t typesize = schunk != NULL ? schunk->typesize : 2;
-  return run(input, output, length, typesize, block_stride(schunk), 0);
+  return run(input, output, length, dparams->typesize, block_stride(dparams->schunk), meta, 0);
 }

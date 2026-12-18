@@ -1,5 +1,6 @@
 /*********************************************************************
-  Delta along the first axis of each block, then zigzag (local prototype, not a registered Blosc filter).
+  Delta along the first axis of each block, optionally an integer Haar transform across each row, then zigzag
+  (local prototype, not a registered Blosc filter).
   License: BSD 3-Clause (see LICENSE).
 **********************************************************************/
 
