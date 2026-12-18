@@ -9,17 +9,20 @@ This is preliminary work from December 2026. It has been tested on macOS on Appl
 
 deltazz and the code and text of this repository were written with Claude Opus 5.5 (Anthropic), an AI model, under the direction of Ryan Ly.
 
-On 120 one-second chunks of Neuropixels 1.0 AP-band data (two IBL sessions, four probes), read through h5py on one thread of an Apple M1 Pro:
+On the AP band of two IBL Neuropixels 1.0 recordings (DANDI 000409, 60 one-second chunks of 384 channels) in the benchmark of [ephys-lossless-compression](https://github.com/rly/ephys-lossless-compression), on one thread of an Apple M1 Pro, with chunks compressed in memory through the same c-blosc2 calls as the HDF5-Blosc2 filter:
 
 | Setting | Compression ratio | Encode (MB/s) | Decode (MB/s) |
 |---|---|---|---|
-| gzip level 4 (the usual setting on DANDI) | 1.93 | 62 | 319 |
-| Blosc2 zstd 6 with bitshuffle | 2.29 | 288 | 1,020 |
-| **Blosc2 deltazz + shuffle + zstd 1, blocks of 2000 samples × 384 channels** | **3.42** | **1,379** | **1,742** |
-| pcodec level 8, channel-major (Zarr only)¹ | 3.46 | 139 | 926 |
-| WavPack level 3, lossless (Zarr only) | 3.44 | 48 | 73 |
+| gzip level 4 (the usual setting on DANDI) | 1.93 | 64 | 330 |
+| Blosc2 zstd 6 with bitshuffle | 2.28 | 304 | 1,112 |
+| Blosc2 deltazz + shuffle + zstd 1, time difference only | 3.45 | 1,419 | 2,141 |
+| **Blosc2 deltazz + shuffle + zstd 1, mode chosen by sampling (the default of `write_dataset`)** | **3.49** | **1,214** | **2,141** |
+| pcodec level 8, channel-major (Zarr only)¹ | 3.49 | 145 | 778 |
+| WavPack level 3, lossless (Zarr only) | 3.46 | 52 | 75 |
 
-¹ The pcodec decode speed leaves out the transpose back to time-major order, which takes about a fifth of the decode time.
+The ratio is the total size of the chunks divided by their total compressed size, and the speeds are the total size divided by the total time. Each deltazz block spans 2000 samples of all 384 channels.
+
+¹ The pcodec times include the transposes to and from channel-major order.
 
 Results on more datasets, and the benchmark harness, are in [ephys-lossless-compression](https://github.com/rly/ephys-lossless-compression).
 
@@ -95,4 +98,4 @@ Datasets are written with direct chunk writes, because the HDF5-Blosc2 filter's 
 
 ## License
 
-BSD 3-Clause, the license of c-blosc2. The patches modify c-blosc2, copyright the Blosc Development Team.
+BSD 3-Clause, the license of c-blosc2 (see [LICENSE](LICENSE)). The patches modify c-blosc2, and `src/b2chunk.c` ports a function of HDF5-Blosc2, both copyright the Blosc Development Team. Their licenses are in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).

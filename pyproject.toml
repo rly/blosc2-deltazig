@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,7 +9,14 @@ description = "Blosc2 filter for per-channel time differences in HDF5, with a lo
 requires-python = ">=3.10"
 license = "BSD-3-Clause"
 authors = [{ name = "Ryan Ly" }]
+readme = "README.md"
 dependencies = ["numpy", "h5py"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Repository = "https://github.com/rly/blosc2-deltazz"
 
 [tool.setuptools]
 package-dir = { "" = "python" }
