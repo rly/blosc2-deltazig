@@ -228,6 +228,26 @@ def test_default_blocks_match_filter(tmp_path, chunk_shape, clevel):
     assert np.array_equal(bd.decode_chunk(frame, chunk_shape, data.dtype), data)
 
 
+@pytest.mark.parametrize("chunk_shape, blocks", [
+    ((30000, 384), (2000, 384)),    # 2000 divides the chunk
+    ((2500, 384), (1250, 384)),     # largest divisor below 2000
+    ((30175, 128), (1775, 128)),
+    ((1250, 128), (1250, 128)),     # chunk shorter than 2000
+    ((29959, 512), (1998, 512)),    # prime length: 15 nearly equal blocks
+    ((30000, 4, 8), (2000, 4, 8)),
+])
+def test_time_blocks(chunk_shape, blocks):
+    assert bd.time_blocks(chunk_shape) == blocks
+
+
+def test_write_dataset_default_blocks(tmp_path):
+    data = ephys_like(5000, 8)
+    with h5py.File(tmp_path / "t.h5", "w") as f:
+        d = bd.write_dataset(f, "x", data, (2500, 8))
+        _, frame = d.id.read_direct_chunk((0, 0))
+    assert bd.stored_blocks(frame) == (1250, 8)
+
+
 @pytest.mark.parametrize("blocks", [(30000, 1), (2000, 64), (700, 16)])
 @pytest.mark.parametrize("fast_copy", ["0", "1"])
 def test_decode_chunk(blocks, fast_copy, monkeypatch):

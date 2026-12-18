@@ -25,7 +25,7 @@ import numpy as np
 
 __all__ = ["PLUGIN_DIR", "CHUNK_LIB", "BLOSC2_HDF5_FILTER_ID", "Codec", "Filter", "Deltazz", "ModeSampler",
            "use_plugin", "encode_chunk", "decode_chunk", "decode_slice", "default_blocks", "stored_blocks",
-           "write_dataset"]
+           "time_blocks", "write_dataset"]
 
 _LIB = Path(__file__).parent / "lib"
 _EXT = "dylib" if sys.platform == "darwin" else "so"
@@ -181,6 +181,29 @@ def default_blocks(chunk_shape, dtype, codec=Codec.ZSTD, clevel=5):
     return tuple(int(b) for b in bs)
 
 
+def time_blocks(chunk_shape, rows=2000):
+    """A block shape that spans all but the first dimension of the chunk and at most `rows` entries of the first.
+
+    Blosc2 extends a chunk to a whole number of blocks along every dimension and compresses the extension as data.
+    Reading and writing an extended chunk is slower than its size alone suggests: in the ephys-lossless-compression
+    benchmark, blocks of 1876 samples by 384 channels, which extend a chunk of 30000 samples by 16, were decoded 15%
+    more slowly than blocks of 1875 samples. The block length is therefore the largest divisor of the chunk length
+    that is at most `rows`. If that divisor is less than rows / 2, as it is for a chunk length that is prime, the
+    chunk is split into ceil(length / rows) blocks of nearly equal length, which extends it by fewer rows than there
+    are blocks.
+
+    Blocks of 2000 samples by all channels were among the fastest to encode and decode in that benchmark, on
+    recordings of 16 to 384 channels at 20 and 30 kHz, and compressed within 0.2% as well as blocks of whole chunks.
+    """
+    if rows < 1:
+        raise ValueError("rows must be at least 1")
+    n = int(chunk_shape[0])
+    k = max(d for d in range(1, min(n, rows) + 1) if n % d == 0)
+    if 2 * k < min(n, rows):
+        k = -(-n // -(-n // rows))
+    return (k,) + tuple(int(s) for s in chunk_shape[1:])
+
+
 class ModeSampler:
     """Choose the deltazz mode for a sequence of chunks by trying both modes on some of them.
 
@@ -226,17 +249,20 @@ class ModeSampler:
         return enc(self.mode)
 
 
-def write_dataset(group, name, data, chunks, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None,
-                  codec=Codec.ZSTD, clevel=1, trial_every=64):
+def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZZ, Filter.SHUFFLE),
+                  filters_meta=None, codec=Codec.ZSTD, clevel=1, trial_every=64):
     """Create group[name] holding data, chunked as chunks, every chunk written directly in Blosc2 B2ND form.
 
-    Edge chunks are padded with zeros to the full chunk shape, as the HDF5-Blosc2 filter expects. filters_meta is as
-    in :func:`encode_chunk`, and also accepts Deltazz.SAMPLED at the position of Filter.DELTAZZ, which chooses the
-    deltazz mode with a :class:`ModeSampler` that tries both modes on every trial_every-th chunk, in the order in
-    which chunks are written (C order of the chunk grid). With filters_meta None, Deltazz.SAMPLED is used if filters
+    blocks is the Blosc2 block shape, :func:`time_blocks` of chunks if None. Edge chunks are padded with zeros to the
+    full chunk shape, as the HDF5-Blosc2 filter expects. filters_meta is as in :func:`encode_chunk`, and also accepts
+    Deltazz.SAMPLED at the position of Filter.DELTAZZ, which chooses the deltazz mode with a :class:`ModeSampler`
+    that tries both modes on every trial_every-th chunk, in the order in which chunks are written (C order of the
+    chunk grid). With filters_meta None, Deltazz.SAMPLED is used if filters
     include Filter.DELTAZZ, and 0 for every other filter.
     """
     data = np.asarray(data)
+    if blocks is None:
+        blocks = time_blocks(chunks)
     filters = list(filters)
     meta = list(filters_meta or [])
     if filters_meta is None and Filter.DELTAZZ in filters:
