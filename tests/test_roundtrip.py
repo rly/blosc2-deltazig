@@ -87,3 +87,26 @@ def test_three_dimensional(tmp_path):
 def test_plugin_is_this_build():
     assert os.environ["HDF5_PLUGIN_PATH"] == str(bd.PLUGIN_DIR)
     assert any(p.name.startswith("libh5blosc2_deltazz") for p in bd.PLUGIN_DIR.iterdir())
+
+
+@pytest.mark.parametrize("chunk_shape", [(30000, 384), (2500, 384), (20000, 128), (30000, 32), (3000, 1)])
+@pytest.mark.parametrize("clevel", [1, 6, 9])
+def test_default_blocks_match_filter(tmp_path, chunk_shape, clevel):
+    """default_blocks must give the block shape that the HDF5-Blosc2 filter picks when it compresses by itself."""
+    data = ephys_like(*chunk_shape)
+    with h5py.File(tmp_path / "t.h5", "w") as f:
+        d = f.create_dataset("x", data=data, chunks=chunk_shape, compression=bd.BLOSC2_HDF5_FILTER_ID,
+                             compression_opts=(0, 0, 0, 0, clevel, bd.Filter.BITSHUFFLE, bd.Codec.ZSTD))
+        _, frame = d.id.read_direct_chunk((0, 0))
+    assert bd.stored_blocks(frame) == bd.default_blocks(chunk_shape, data.dtype, bd.Codec.ZSTD, clevel)
+    assert np.array_equal(bd.decode_chunk(frame, chunk_shape, data.dtype), data)
+
+
+@pytest.mark.parametrize("blocks", [(30000, 1), (2000, 64), (700, 16)])
+@pytest.mark.parametrize("fast_copy", ["0", "1"])
+def test_decode_chunk(blocks, fast_copy, monkeypatch):
+    monkeypatch.setenv("B2ND_FAST_NARROW_COPY", fast_copy)
+    data = ephys_like(30000, 64)
+    frame = bd.encode_chunk(data, blocks)
+    assert bd.stored_blocks(frame) == blocks
+    assert np.array_equal(bd.decode_chunk(frame, data.shape, data.dtype), data)

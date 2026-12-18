@@ -29,7 +29,7 @@ Blocks that span all channels are the fastest choice. In them, the inverse trans
 - `src/deltazz/`: the filter.
 - `patches/0001-register-deltazz-filter.patch`: registers the filter in c-blosc2 under ID 37.
 - `patches/0002-b2nd-fast-narrow-block-copy.patch`: an optional faster copy of decompressed blocks into the chunk, for blocks narrower than the chunk, turned on by the environment variable `B2ND_FAST_NARROW_COPY=1`. It speeds up reads of one-channel blocks by about 50% and is not needed for blocks that span all channels.
-- `src/b2enc.c`: an encoder that compresses one chunk into the B2ND frame that the HDF5-Blosc2 filter stores, with a block shape and filter pipeline chosen by the caller.
+- `src/b2chunk.c`: functions that compress one chunk into the B2ND frame that the HDF5-Blosc2 filter stores, with a block shape and filter pipeline chosen by the caller, decompress a frame through the same calls as the filter, and report the block shape that the filter chooses by itself.
 - `python/blosc2_deltazz/`: a Python wrapper to write HDF5 datasets with the encoder and to point HDF5 at the plugin.
 - `build.sh`: builds everything from hdf5plugin 7.1.0's vendored copies of c-blosc2 (3.3.2), the HDF5-Blosc2 filter and lz4, with the two patches applied.
 

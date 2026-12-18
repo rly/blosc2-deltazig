@@ -22,13 +22,13 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["PLUGIN_DIR", "ENCODER_LIB", "BLOSC2_HDF5_FILTER_ID", "Codec", "Filter", "use_plugin", "encode_chunk",
-           "write_dataset"]
+__all__ = ["PLUGIN_DIR", "CHUNK_LIB", "BLOSC2_HDF5_FILTER_ID", "Codec", "Filter", "use_plugin", "encode_chunk",
+           "decode_chunk", "default_blocks", "stored_blocks", "write_dataset"]
 
 _LIB = Path(__file__).parent / "lib"
 _EXT = "dylib" if sys.platform == "darwin" else "so"
 PLUGIN_DIR = _LIB / "plugin"
-ENCODER_LIB = _LIB / f"libb2enc.{_EXT}"
+CHUNK_LIB = _LIB / f"libb2chunk.{_EXT}"
 BLOSC2_HDF5_FILTER_ID = 32026
 
 
@@ -49,20 +49,26 @@ def use_plugin():
     os.environ["HDF5_PLUGIN_PATH"] = str(PLUGIN_DIR)
 
 
-_enc = None
+_lib = None
 
 
-def _encoder():
-    global _enc
-    if _enc is None:
-        lib = ctypes.CDLL(str(ENCODER_LIB))
+def _chunk_lib():
+    global _lib
+    if _lib is None:
+        lib = ctypes.CDLL(str(CHUNK_LIB))
+        P = ctypes.c_void_p
         lib.b2enc.restype = ctypes.c_int64
-        lib.b2enc.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int8, ctypes.c_void_p, ctypes.c_void_p,
-                              ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8,
-                              ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8))]
+        lib.b2enc.argtypes = [P, ctypes.c_int64, ctypes.c_int8, P, P, ctypes.c_int32, P, P, ctypes.c_uint8,
+                              ctypes.c_uint8, ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8))]
         lib.b2enc_free.argtypes = [ctypes.POINTER(ctypes.c_uint8)]
-        _enc = lib
-    return _enc
+        lib.b2dec.restype = ctypes.c_int64
+        lib.b2dec.argtypes = [ctypes.c_char_p, ctypes.c_int64, P, ctypes.c_int64]
+        lib.b2blocks.restype = ctypes.c_int
+        lib.b2blocks.argtypes = [ctypes.c_char_p, ctypes.c_int64, P]
+        lib.b2default_blocks.restype = ctypes.c_int
+        lib.b2default_blocks.argtypes = [ctypes.c_int, P, ctypes.c_int32, ctypes.c_int, ctypes.c_int, P]
+        _lib = lib
+    return _lib
 
 
 def encode_chunk(chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None, codec=Codec.ZSTD,
@@ -84,7 +90,7 @@ def encode_chunk(chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filter
     if filters_meta is not None:
         m[:len(filters_meta)] = filters_meta
     out = ctypes.POINTER(ctypes.c_uint8)()
-    lib = _encoder()
+    lib = _chunk_lib()
     n = lib.b2enc(chunk.ctypes.data, chunk.nbytes, chunk.ndim, shape.ctypes.data, bs.ctypes.data,
                   chunk.dtype.itemsize, f.ctypes.data, m.ctypes.data, codec, clevel, ctypes.byref(out))
     if n <= 0:
@@ -93,6 +99,37 @@ def encode_chunk(chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filter
         return ctypes.string_at(out, n)
     finally:
         lib.b2enc_free(out)
+
+
+def decode_chunk(buf, shape, dtype):
+    """Decompress one B2ND frame through the calls the HDF5-Blosc2 filter makes when it reads a chunk.
+
+    The fast narrow-block copy applies when the environment variable B2ND_FAST_NARROW_COPY is 1 at the time of the
+    call."""
+    out = np.empty(shape, dtype=dtype)
+    n = _chunk_lib().b2dec(buf, len(buf), out.ctypes.data, out.nbytes)
+    if n != out.nbytes:
+        raise RuntimeError("Blosc2 decoding failed")
+    return out
+
+
+def stored_blocks(buf):
+    """The block shape stored in a B2ND frame."""
+    bs = np.zeros(8, np.int32)
+    n = _chunk_lib().b2blocks(buf, len(buf), bs.ctypes.data)
+    if n < 0:
+        raise RuntimeError("not a B2ND frame")
+    return tuple(int(b) for b in bs[:n])
+
+
+def default_blocks(chunk_shape, dtype, codec=Codec.ZSTD, clevel=5):
+    """The block shape the HDF5-Blosc2 filter chooses when it compresses a chunk of this shape itself."""
+    cs = np.array(chunk_shape, np.int32)
+    bs = np.zeros(len(cs), np.int32)
+    if _chunk_lib().b2default_blocks(len(cs), cs.ctypes.data, np.dtype(dtype).itemsize, clevel, codec,
+                                     bs.ctypes.data) < 0:
+        raise RuntimeError("block shape computation failed")
+    return tuple(int(b) for b in bs)
 
 
 def write_dataset(group, name, data, chunks, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None,
