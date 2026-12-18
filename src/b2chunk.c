@@ -1,7 +1,7 @@
 /* Compress and decompress one chunk in the B2ND frame form that the HDF5-Blosc2 filter stores.
 
    b2enc compresses with a block shape and filter pipeline chosen by the caller. b2dec decompresses through the
-   same calls as the filter's read path. b2default_blocks returns the block shape that the filter chooses when it
+   same calls as the filter's read path, and b2slice decompresses a region, from only the blocks that overlap it. b2default_blocks returns the block shape that the filter chooses when it
    compresses a chunk itself, and b2blocks the block shape stored in a frame. */
 #include <stdbool.h>
 #include <stdint.h>
@@ -59,9 +59,11 @@ int64_t b2enc(const void *src, int64_t nbytes, int8_t ndim, const int64_t *shape
 
 void b2enc_free(uint8_t *p) { free(p); }
 
-/* Decompress a B2ND frame into dst (dst_size bytes), as the HDF5-Blosc2 filter does. Returns the number of bytes
-   written, or -1. */
-int64_t b2dec(const uint8_t *src, int64_t nbytes, void *dst, int64_t dst_size) {
+/* Decompress the region [start, stop) of a B2ND frame into dst (dst_size bytes, C order, shape stop - start). Only
+   the blocks that overlap the region are decompressed. With start and stop NULL, the whole frame is decompressed,
+   through the same calls as the HDF5-Blosc2 filter's read path. Returns the number of bytes written, or -1. */
+int64_t b2slice(const uint8_t *src, int64_t nbytes, const int64_t *start, const int64_t *stop, void *dst,
+                int64_t dst_size) {
   init_once();
   blosc2_schunk *schunk = blosc2_schunk_from_buffer((uint8_t *) src, nbytes, false);
   if (schunk == NULL) return -1;
@@ -70,16 +72,25 @@ int64_t b2dec(const uint8_t *src, int64_t nbytes, void *dst, int64_t dst_size) {
     blosc2_schunk_free(schunk);
     return -1;
   }
-  int64_t start[B2ND_MAX_DIM], stop[B2ND_MAX_DIM], size = array->sc->typesize;
-  for (int i = 0; i < array->ndim; ++i) {
-    start[i] = 0;
-    stop[i] = array->shape[i];
-    size *= array->shape[i];
-  }
+  int64_t lo[B2ND_MAX_DIM], hi[B2ND_MAX_DIM], shape[B2ND_MAX_DIM], size = array->sc->typesize;
   int64_t ret = -1;
-  if (size <= dst_size && b2nd_get_slice_cbuffer(array, start, stop, dst, stop, dst_size) >= 0) ret = size;
+  for (int i = 0; i < array->ndim; ++i) {
+    lo[i] = start ? start[i] : 0;
+    hi[i] = stop ? stop[i] : array->shape[i];
+    if (lo[i] < 0 || hi[i] > array->shape[i] || lo[i] >= hi[i]) goto done;
+    shape[i] = hi[i] - lo[i];
+    size *= shape[i];
+  }
+  if (size <= dst_size && b2nd_get_slice_cbuffer(array, lo, hi, dst, shape, dst_size) >= 0) ret = size;
+done:
   b2nd_free(array);
   return ret;
+}
+
+/* Decompress a whole B2ND frame into dst (dst_size bytes), as the HDF5-Blosc2 filter does. Returns the number of
+   bytes written, or -1. */
+int64_t b2dec(const uint8_t *src, int64_t nbytes, void *dst, int64_t dst_size) {
+  return b2slice(src, nbytes, NULL, NULL, dst, dst_size);
 }
 
 /* The block shape stored in a B2ND frame. Returns the rank, or -1. */

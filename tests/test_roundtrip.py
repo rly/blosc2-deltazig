@@ -110,3 +110,16 @@ def test_decode_chunk(blocks, fast_copy, monkeypatch):
     frame = bd.encode_chunk(data, blocks)
     assert bd.stored_blocks(frame) == blocks
     assert np.array_equal(bd.decode_chunk(frame, data.shape, data.dtype), data)
+
+
+@pytest.mark.parametrize("blocks", BLOCKS)
+def test_decode_slice(blocks):
+    # Regions with unaligned edges, regions that span several blocks in both axes, one sample, and the whole chunk.
+    data = ephys_like(3000, 64)
+    frame = bd.encode_chunk(data, blocks)
+    for start, stop in [((0, 3), (3000, 4)), ((123, 5), (2111, 37)), ((2999, 0), (3000, 64)), ((0, 0), (3000, 64)),
+                        ((700, 16), (1400, 32))]:
+        got = bd.decode_slice(frame, start, stop, data.dtype)
+        assert np.array_equal(got, data[start[0]:stop[0], start[1]:stop[1]]), (blocks, start, stop)
+    with pytest.raises(RuntimeError):
+        bd.decode_slice(frame, (0, 0), (3001, 64), data.dtype)

@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 __all__ = ["PLUGIN_DIR", "CHUNK_LIB", "BLOSC2_HDF5_FILTER_ID", "Codec", "Filter", "use_plugin", "encode_chunk",
-           "decode_chunk", "default_blocks", "stored_blocks", "write_dataset"]
+           "decode_chunk", "decode_slice", "default_blocks", "stored_blocks", "write_dataset"]
 
 _LIB = Path(__file__).parent / "lib"
 _EXT = "dylib" if sys.platform == "darwin" else "so"
@@ -63,6 +63,8 @@ def _chunk_lib():
         lib.b2enc_free.argtypes = [ctypes.POINTER(ctypes.c_uint8)]
         lib.b2dec.restype = ctypes.c_int64
         lib.b2dec.argtypes = [ctypes.c_char_p, ctypes.c_int64, P, ctypes.c_int64]
+        lib.b2slice.restype = ctypes.c_int64
+        lib.b2slice.argtypes = [ctypes.c_char_p, ctypes.c_int64, P, P, P, ctypes.c_int64]
         lib.b2blocks.restype = ctypes.c_int
         lib.b2blocks.argtypes = [ctypes.c_char_p, ctypes.c_int64, P]
         lib.b2default_blocks.restype = ctypes.c_int
@@ -108,6 +110,17 @@ def decode_chunk(buf, shape, dtype):
     call."""
     out = np.empty(shape, dtype=dtype)
     n = _chunk_lib().b2dec(buf, len(buf), out.ctypes.data, out.nbytes)
+    if n != out.nbytes:
+        raise RuntimeError("Blosc2 decoding failed")
+    return out
+
+
+def decode_slice(buf, start, stop, dtype):
+    """Decompress the region [start, stop) of one B2ND frame, from only the Blosc2 blocks that overlap it."""
+    lo = np.array(start, np.int64)
+    hi = np.array(stop, np.int64)
+    out = np.empty(tuple(hi - lo), dtype=dtype)
+    n = _chunk_lib().b2slice(buf, len(buf), lo.ctypes.data, hi.ctypes.data, out.ctypes.data, out.nbytes)
     if n != out.nbytes:
         raise RuntimeError("Blosc2 decoding failed")
     return out
