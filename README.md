@@ -92,7 +92,7 @@ Datasets are written with direct chunk writes, because the HDF5-Blosc2 filter's 
 
 - **The filter ID is not registered.** ID 37 is the next free ID in c-blosc2's range for Blosc-registered filters but has not been assigned by the Blosc developers. Files written with deltazz can be read only with this build. Use them for benchmarking, not for data you share.
 - **Not tested on native x86-64 hardware or on Windows.** The x86-64 tests ran under emulation, so x86-64 speed has not been measured, and on x86-64 the build compiles Blosc2's SSE2 shuffle only, without its AVX2 kernels, which probably makes it slower than an official Blosc2 build there. Chunks written on macOS, Linux arm64 and Linux x86-64 were byte-identical and were decoded identically on each of the others.
-- **Direct chunk writes only.** Ordinary `h5py` writes, and so PyNWB, cannot choose deltazz until the HDF5-Blosc2 filter accepts extra filters in its settings.
+- **Direct chunk writes only.** Ordinary `h5py` writes, and so PyNWB, cannot choose deltazz until the HDF5-Blosc2 filter accepts extra filters in its settings. For the same reason, the settings stored with a dataset from `write_dataset` are those of plain Blosc2 (a byte shuffle and the codec), so a later write to the dataset through `h5py`, such as `d[:30000] = x`, compresses every chunk it changes without deltazz. The values stay correct, because each chunk records its own filters, but no warning is given, and the changed chunks are as large as with a byte shuffle and the codec alone. To change values in a deltazz dataset and keep deltazz, write the dataset again with `write_dataset`.
 
 ## Tests
 

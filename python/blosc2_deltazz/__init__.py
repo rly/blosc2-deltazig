@@ -288,6 +288,10 @@ def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZ
     data can be anything with shape and dtype that can be sliced, such as an h5py dataset or a memory map, and is read
     one chunk at a time. Anything else is converted with numpy.asarray. If writing any chunk fails, group[name] is
     deleted and the exception is raised again, so a dataset is never left with chunks missing.
+
+    The filter settings stored with the dataset are those of plain Blosc2 (a byte shuffle and codec), because the
+    HDF5-Blosc2 filter has no setting for deltazz. A later write through h5py therefore compresses each chunk it
+    changes without deltazz. The values stay correct, because every chunk records its own filters.
     """
     if not (hasattr(data, "shape") and hasattr(data, "dtype")):
         data = np.asarray(data)
