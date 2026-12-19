@@ -24,6 +24,8 @@ The ratio is the total size of the chunks divided by their total compressed size
 
 ¹ The pcodec times include the transposes to and from channel-major order.
 
+On these two AP-band recordings, choosing the mode by sampling gains only 1%, because their neighboring channels share little signal. Where neighboring channels do share a signal, it gains much more. Over the four Neuropixels LF-band recordings of the benchmark, it raised the harmonic mean of the compression ratios from 3.95 to 4.71 (19%), above pcodec's 4.11. With the time difference alone, deltazz's ratio was slightly below pcodec's on both the AP band (3.23 against 3.26 over eight recordings) and the LF band. The modes are described in [How it works](#how-it-works).
+
 Results on more datasets are on the [benchmark page](https://rly.github.io/ephys-lossless-compression/), and the benchmark harness is in [ephys-lossless-compression](https://github.com/rly/ephys-lossless-compression).
 
 ## How it works
