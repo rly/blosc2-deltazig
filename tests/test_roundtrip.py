@@ -5,6 +5,8 @@ forward and backward transforms, its use of the block shape, and the B2ND copy i
 """
 import ctypes
 import os
+import subprocess
+import sys
 
 import blosc2_deltazz as bd
 
@@ -208,6 +210,79 @@ def test_many_dimensions():
     frame = bd.encode_chunk(data, blocks)
     assert bd.stored_blocks(frame) == blocks
     assert np.array_equal(bd.decode_chunk(frame, data.shape, data.dtype), data)
+
+
+
+@pytest.mark.parametrize("chunk, blocks, error, match", [
+    (np.empty((4, 4), object), (4, 4), TypeError, "numeric dtype"),
+    (np.zeros((1,) * 17, np.int16), (1,) * 17, ValueError, "1 to 16 dimensions"),
+    (np.zeros((8, 4), np.int16), (0, 4), ValueError, "at least 1"),
+    (np.zeros((8, 4), np.int16), (-4, 4), ValueError, "at least 1"),
+    (np.zeros((8, 4), np.int16), (2.5, 4), ValueError, "at least 1"),
+    (np.zeros((8, 4), np.int16), (2**16, 2**14), ValueError, "maximum"),
+])
+def test_invalid_chunks_are_rejected(chunk, blocks, error, match):
+    with pytest.raises(error, match=match):
+        bd.encode_chunk(chunk, blocks)
+
+
+def test_encoder_rejects_ranks_beyond_b2nd():
+    # b2enc copies the chunk shape into an array of B2ND_MAX_DIM (16) entries, so it must refuse a higher rank before
+    # the copy, also when it is called without the checks of encode_chunk. Run in a child process, which a write past
+    # the array can abort.
+    code = """
+import ctypes, numpy as np, blosc2_deltazz as bd
+lib = bd._chunk_lib()
+for ndim in (17, 24, 64):
+    x = np.zeros((1,) * (ndim - 1) + (4,), np.int16)
+    shape, blocks = np.array(x.shape, np.int64), np.array(x.shape, np.int32)
+    filters, meta = np.array([bd.Filter.DELTAZZ, bd.Filter.SHUFFLE, 0, 0, 0, 0], np.uint8), np.zeros(6, np.uint8)
+    out = ctypes.POINTER(ctypes.c_uint8)()
+    print(lib.b2enc(x.ctypes.data, x.nbytes, ndim, shape.ctypes.data, blocks.ctypes.data, 2, filters.ctypes.data,
+                    meta.ctypes.data, bd.Codec.ZSTD, 1, ctypes.byref(out)), flush=True)
+"""
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert (r.returncode, r.stdout.split()) == (0, ["-1"] * 3), r.stderr
+
+
+def test_failed_write_removes_dataset(tmp_path, monkeypatch):
+    # A chunk that fails to encode must not leave a dataset whose unwritten chunks read back as zeros.
+    encode, calls = bd.encode_chunk, []
+
+    def fail_on_third(*args, **kw):
+        calls.append(1)
+        if len(calls) == 3:
+            raise RuntimeError("injected failure")
+        return encode(*args, **kw)
+
+    monkeypatch.setattr(bd, "encode_chunk", fail_on_third)
+    with h5py.File(tmp_path / "t.h5", "w") as f:
+        with pytest.raises(RuntimeError, match="injected failure"):
+            bd.write_dataset(f, "x", ephys_like(5000, 8), (1000, 8), (500, 8), filters_meta=(bd.Deltazz.TIME,))
+        assert "x" not in f
+
+
+class SlicedOnly:
+    """An array that can be read only in slices, as a recording in an h5py dataset should be."""
+
+    def __init__(self, x):
+        self.x, self.shape, self.dtype, self.read_sizes = x, x.shape, x.dtype, []
+
+    def __getitem__(self, sl):
+        out = self.x[sl]
+        self.read_sizes.append(out.size)
+        return out
+
+    def __array__(self, *args, **kwargs):
+        pytest.fail("write_dataset converted the whole input to an array")
+
+
+def test_write_dataset_reads_one_chunk_at_a_time(tmp_path):
+    data = ephys_like(5000, 8)
+    src = SlicedOnly(data)
+    y, _ = roundtrip(tmp_path, src, (1000, 8), (500, 8))
+    assert np.array_equal(y, data)
+    assert max(src.read_sizes) <= 1000 * 8
 
 
 def test_plugin_is_this_build():

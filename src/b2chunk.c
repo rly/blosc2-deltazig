@@ -1,8 +1,10 @@
 /* Compress and decompress one chunk in the B2ND frame form that the HDF5-Blosc2 filter stores.
 
-   b2enc compresses with a block shape and filter pipeline chosen by the caller. b2dec decompresses through the
-   same calls as the filter's read path, and b2slice decompresses a region, from only the blocks that overlap it. b2default_blocks returns the block shape that the filter chooses when it
-   compresses a chunk itself, and b2blocks the block shape stored in a frame. */
+   b2enc compresses a chunk of 1 to B2ND_MAX_DIM dimensions, with a block shape and filter pipeline chosen by the
+   caller, and returns -1 for any other rank. b2dec decompresses through the same calls as the filter's read path,
+   and b2slice decompresses a region, from only the blocks that overlap it. b2default_blocks returns the block
+   shape that the filter chooses when it compresses a chunk itself, and b2blocks the block shape stored in a
+   frame. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +25,7 @@ static void init_once(void) {
 int64_t b2enc(const void *src, int64_t nbytes, int8_t ndim, const int64_t *shape, const int32_t *blockshape,
               int32_t typesize, const uint8_t *filters, const uint8_t *filters_meta, uint8_t compcode,
               uint8_t clevel, uint8_t **out) {
+  if (ndim < 1 || ndim > B2ND_MAX_DIM) return -1;
   init_once();
   blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
   cparams.compcode = compcode;

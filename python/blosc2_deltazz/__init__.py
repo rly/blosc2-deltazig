@@ -33,6 +33,7 @@ PLUGIN_DIR = _LIB / "plugin"
 CHUNK_LIB = _LIB / f"libb2chunk.{_EXT}"
 BLOSC2_HDF5_FILTER_ID = 32026
 _B2ND_MAX_DIM = 16  # B2ND_MAX_DIM in c-blosc2's b2nd.h
+_BLOSC2_MAXBLOCKSIZE = 536866816  # BLOSC2_MAXBLOCKSIZE in c-blosc2's blosc2.h
 
 
 class Codec:
@@ -95,6 +96,30 @@ def _chunk_lib():
     return _lib
 
 
+def _check_chunk(dtype, ndim, blocks):
+    """Raise unless Blosc2 can compress chunks of this dtype and rank in blocks of this shape.
+
+    The dtype must be numeric with 1, 2, 4 or 8 bytes per value, the typesizes that the deltazz filter supports. The
+    rank must be 1 to B2ND_MAX_DIM, the size of the shape arrays in b2nd and in b2enc. Every block length must be an
+    integer of at least 1, and a block must fit in BLOSC2_MAXBLOCKSIZE bytes.
+    """
+    dtype = np.dtype(dtype)
+    if dtype.kind not in "biuf" or dtype.itemsize not in (1, 2, 4, 8):
+        raise TypeError(f"chunks must have a numeric dtype of 1, 2, 4 or 8 bytes, not {dtype}")
+    if not 1 <= ndim <= _B2ND_MAX_DIM:
+        raise ValueError(f"chunks must have 1 to {_B2ND_MAX_DIM} dimensions, not {ndim}")
+    if len(blocks) != ndim:
+        raise ValueError("blocks must have one entry per chunk dimension")
+    if not all(isinstance(b, (int, np.integer)) and not isinstance(b, bool) and b >= 1 for b in blocks):
+        raise ValueError(f"block lengths must be integers of at least 1, not {tuple(blocks)}")
+    block_bytes = dtype.itemsize
+    for b in blocks:
+        block_bytes *= int(b)
+    if block_bytes > _BLOSC2_MAXBLOCKSIZE:
+        raise ValueError(f"a block of shape {tuple(blocks)} holds {block_bytes} bytes, more than Blosc2's maximum of "
+                         f"{_BLOSC2_MAXBLOCKSIZE}")
+
+
 def encode_chunk(chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None, codec=Codec.ZSTD,
                  clevel=1):
     """Compress one chunk into a Blosc2 B2ND frame, the form the HDF5-Blosc2 filter stores, single-threaded.
@@ -104,8 +129,7 @@ def encode_chunk(chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filter
     chunk with Deltazz.TIME and with Deltazz.TIME_HAAR and returns the smaller frame.
     """
     chunk = np.ascontiguousarray(chunk)
-    if len(blocks) != chunk.ndim:
-        raise ValueError("blocks must have one entry per chunk dimension")
+    _check_chunk(chunk.dtype, chunk.ndim, blocks)
     if len(filters) > 6:
         raise ValueError("Blosc2 allows at most 6 filters")
     meta = list(filters_meta or [])
@@ -260,10 +284,17 @@ def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZ
     that tries both modes on every trial_every-th chunk, in the order in which chunks are written (C order of the
     chunk grid). With filters_meta None, Deltazz.SAMPLED is used if filters include Filter.DELTAZZ, and 0 for every
     other filter.
+
+    data can be anything with shape and dtype that can be sliced, such as an h5py dataset or a memory map, and is read
+    one chunk at a time. Anything else is converted with numpy.asarray. If writing any chunk fails, group[name] is
+    deleted and the exception is raised again, so a dataset is never left with chunks missing.
     """
-    data = np.asarray(data)
+    if not (hasattr(data, "shape") and hasattr(data, "dtype")):
+        data = np.asarray(data)
+    shape, dtype = tuple(int(s) for s in data.shape), np.dtype(data.dtype)
     if blocks is None:
         blocks = time_blocks(chunks)
+    _check_chunk(dtype, len(shape), blocks)
     filters = list(filters)
     meta = list(filters_meta or [])
     if filters_meta is None and Filter.DELTAZZ in filters:
@@ -273,19 +304,23 @@ def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZ
     if sampler is not None and (Filter.DELTAZZ not in filters or meta.index(Deltazz.SAMPLED) !=
                                 filters.index(Filter.DELTAZZ)):
         raise ValueError("Deltazz.SAMPLED must be at the position of Filter.DELTAZZ in filters")
-    d = group.create_dataset(name, shape=data.shape, dtype=data.dtype, chunks=tuple(chunks),
+    d = group.create_dataset(name, shape=shape, dtype=dtype, chunks=tuple(chunks),
                              compression=BLOSC2_HDF5_FILTER_ID, compression_opts=(0, 0, 0, 0, clevel, 1, codec))
-    grid = [range(0, s, c) for s, c in zip(data.shape, chunks)]
-    for index, origin in enumerate(np.stack(np.meshgrid(*grid, indexing="ij"), -1).reshape(-1, data.ndim)):
-        sl = tuple(slice(o, min(o + c, s)) for o, c, s in zip(origin, chunks, data.shape))
-        part = data[sl]
-        if part.shape != tuple(chunks):
-            full = np.zeros(chunks, dtype=data.dtype)
-            full[tuple(slice(0, p) for p in part.shape)] = part
-            part = full
-        if sampler is not None:
-            frame = sampler.encode(index, part, blocks, filters, meta, codec, clevel)
-        else:
-            frame = encode_chunk(part, blocks, filters, meta, codec, clevel)
-        d.id.write_direct_chunk(tuple(int(o) for o in origin), frame)
+    grid = [range(0, s, c) for s, c in zip(shape, chunks)]
+    try:
+        for index, origin in enumerate(np.stack(np.meshgrid(*grid, indexing="ij"), -1).reshape(-1, len(shape))):
+            sl = tuple(slice(int(o), min(int(o) + c, s)) for o, c, s in zip(origin, chunks, shape))
+            part = np.asarray(data[sl])
+            if part.shape != tuple(chunks):
+                full = np.zeros(chunks, dtype=dtype)
+                full[tuple(slice(0, p) for p in part.shape)] = part
+                part = full
+            if sampler is not None:
+                frame = sampler.encode(index, part, blocks, filters, meta, codec, clevel)
+            else:
+                frame = encode_chunk(part, blocks, filters, meta, codec, clevel)
+            d.id.write_direct_chunk(tuple(int(o) for o in origin), frame)
+    except BaseException:
+        del group[name]
+        raise
     return d
