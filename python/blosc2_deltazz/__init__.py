@@ -3,8 +3,8 @@
 The filter replaces each value with its difference from the value one step back along the first axis of its Blosc2
 block, then zigzag-encodes the difference. For a (time, channels) recording stored in blocks that span all channels,
 that is each channel's difference from its previous sample. A byte shuffle and zstd then store the small differences
-compactly. The filter's meta value (see :class:`Deltazz`) can add an integer Haar transform across each row of
-differences, which removes signals shared by neighboring channels.
+compactly. The filter's meta value (see :class:`Deltazz`) can add a transform across each row of differences, an
+integer Haar transform or a running mean, which removes signals shared by channels.
 
 Reading: set the environment variable HDF5_PLUGIN_PATH to :data:`PLUGIN_DIR` before h5py first uses a Blosc2
 dataset, and do not import hdf5plugin in the same process, so that HDF5 loads this build of the Blosc2 filter, which
@@ -52,15 +52,22 @@ class Deltazz:
     TIME takes the difference along the first axis of each block. TIME_HAAR then applies an integer Haar transform
     across each row of differences (all elements of a block that share one index along the first axis), so that a
     signal shared by neighboring channels is stored once. It helps when neighboring channels carry a common signal, as
-    in the LF band of Neuropixels recordings, and can lose a few percent otherwise. The mode is stored in each chunk,
+    in the LF band of Neuropixels recordings, and can lose a few percent otherwise. TIME_MEAN instead subtracts from
+    each difference the mean of the differences before it in the row (a running mean, so that no mean is stored),
+    which removes a signal shared by all channels. TIME_SLOT_MEAN keeps a separate running mean for each of 12 groups
+    of channels, channel j belonging to group (j mod 24) // 2; for a Neuropixels 1.0 probe with its 384 channels in
+    channel order, a group holds the channels that are sampled at the same moment. The mode is stored in each chunk,
     so a dataset can mix them.
 
     Two further values choose the mode while encoding. AUTO, accepted by :func:`encode_chunk` and
-    :func:`write_dataset`, compresses each chunk with both modes and keeps the smaller, which doubles the encoding
-    time. SAMPLED, accepted by :func:`write_dataset`, tries both modes on some chunks only (see :class:`ModeSampler`).
+    :func:`write_dataset`, compresses each chunk with TIME and with TIME_HAAR and keeps the smaller, which doubles the
+    encoding time. SAMPLED, accepted by :func:`write_dataset`, tries modes on some chunks only (see
+    :class:`ModeSampler`).
     """
     TIME = 0
     TIME_HAAR = 1
+    TIME_MEAN = 2
+    TIME_SLOT_MEAN = 3
     AUTO = "auto"
     SAMPLED = "sampled"
 
@@ -230,11 +237,12 @@ def time_blocks(chunk_shape, rows=2000):
 
 
 class ModeSampler:
-    """Choose the deltazz mode for a sequence of chunks by trying both modes on some of them.
+    """Choose the deltazz mode for a sequence of chunks by trying several modes on some of them.
 
-    The chunk at position index is compressed in both modes when index is a multiple of every, and the mode that
-    gave the smaller chunk is used for it and for the chunks that follow, up to the next trial. Encoding then takes
-    about 1 + 1 / every times as long as in one fixed mode. Which mode compresses better depends mostly on the
+    The chunk at position index is compressed in each of modes (by default Deltazz.TIME and Deltazz.TIME_HAAR) when
+    index is a multiple of every, and the mode that gave the smallest chunk is used for it and for the chunks that
+    follow, up to the next trial. Encoding then takes about 1 + (len(modes) - 1) / every times as long as in one fixed
+    mode. Which mode compresses better depends mostly on the
     recording: across the recordings of the ephys-lossless-compression benchmark, choosing the mode for every chunk
     compressed at most 0.2% better than choosing one mode for each segment of 10 or 20 seconds. Repeated trials let
     the choice follow a recording whose character changes.
@@ -244,11 +252,14 @@ class ModeSampler:
     order, starting at 0.
     """
 
-    def __init__(self, every=64):
+    def __init__(self, every=64, modes=(Deltazz.TIME, Deltazz.TIME_HAAR)):
         if every < 1:
             raise ValueError("every must be at least 1")
+        if not modes:
+            raise ValueError("modes must name at least one mode")
         self.every = every
-        self.mode = Deltazz.TIME
+        self.modes = tuple(modes)
+        self.mode = self.modes[0]
 
     def encode(self, index, chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None,
                codec=Codec.ZSTD, clevel=1):
@@ -268,7 +279,7 @@ class ModeSampler:
             return encode_chunk(chunk, blocks, filters, meta, codec, clevel)
 
         if index % self.every == 0:
-            frames = {mode: enc(mode) for mode in (Deltazz.TIME, Deltazz.TIME_HAAR)}
+            frames = {mode: enc(mode) for mode in self.modes}
             self.mode = min(frames, key=lambda mode: len(frames[mode]))
             return frames[self.mode]
         return enc(self.mode)

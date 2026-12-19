@@ -37,7 +37,7 @@ def ephys_like(n, c, dtype=np.int16):
 # Block shapes: time-major all channels, one channel, a channel group, and a block length that does not divide the
 # chunk (padded blocks), on a chunk shape that does not divide the data (edge chunks).
 BLOCKS = [(500, 64), (3000, 1), (1000, 16), (700, 64), (128, 8)]
-MODES = [bd.Deltazz.TIME, bd.Deltazz.TIME_HAAR]
+MODES = [bd.Deltazz.TIME, bd.Deltazz.TIME_HAAR, bd.Deltazz.TIME_MEAN, bd.Deltazz.TIME_SLOT_MEAN]
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -53,8 +53,8 @@ def test_ephys_roundtrip(tmp_path, blocks, fast_copy, mode, monkeypatch):
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("dtype", [np.int8, np.uint8, np.int16, np.uint16, np.int32, np.int64])
 def test_dtypes_and_extremes(tmp_path, dtype, mode):
-    # Alternating extremes make every difference, and every Haar sum and difference, overflow, which the filter must
-    # undo by wrapping.
+    # Alternating extremes make every difference, every Haar sum and difference, and every sum of the mean modes
+    # overflow, which the filter must undo by wrapping.
     info = np.iinfo(dtype)
     data = np.where(RNG.random((4000, 8)) < 0.5, info.min, info.max).astype(dtype)
     data[::7] = RNG.integers(info.min, info.max, size=data[::7].shape, dtype=dtype, endpoint=True)
@@ -130,6 +130,57 @@ def test_haar_removes_shared_signal():
     assert sizes["indep", bd.Deltazz.AUTO] == sizes["indep", bd.Deltazz.TIME]
 
 
+def test_mean_modes_remove_shared_signals():
+    # TIME_MEAN must remove a signal shared by all channels while keeping each channel's own noise, so it must beat
+    # the Haar mode, whose differences of neighbors double that noise. TIME_SLOT_MEAN must remove 12 signals, each
+    # shared by the channels j with the same (j mod 24) // 2, which a mean over all channels cannot, and a
+    # ModeSampler given the modes must choose it.
+    n, c = 6000, 384
+    shared, _ = shared_and_independent(n, c)
+    slots = np.cumsum(RNG.normal(0, 40, (n, 12)), axis=0)[:, (np.arange(c) % 24) // 2]
+    by_slot = (slots + np.cumsum(RNG.integers(-1, 2, (n, c)), axis=0)).astype(np.int16)
+    sizes = {}
+    for name, data in [("shared", shared), ("slot", by_slot)]:
+        for mode in MODES:
+            frame = bd.encode_chunk(data, (2000, c), filters_meta=(mode,))
+            assert np.array_equal(bd.decode_chunk(frame, data.shape, data.dtype), data)
+            sizes[name, mode] = len(frame)
+    assert sizes["shared", bd.Deltazz.TIME_MEAN] * 1.5 < sizes["shared", bd.Deltazz.TIME]
+    assert sizes["shared", bd.Deltazz.TIME_MEAN] < sizes["shared", bd.Deltazz.TIME_HAAR]
+    assert sizes["slot", bd.Deltazz.TIME_SLOT_MEAN] * 1.5 < sizes["slot", bd.Deltazz.TIME_MEAN]
+    sampler = bd.ModeSampler(1, modes=(bd.Deltazz.TIME, bd.Deltazz.TIME_MEAN, bd.Deltazz.TIME_SLOT_MEAN))
+    sampler.encode(0, by_slot, (2000, c))
+    assert sampler.mode == bd.Deltazz.TIME_SLOT_MEAN
+
+
+def mean_reference(chunk, mode):
+    """The filter's forward transform in TIME_MEAN or TIME_SLOT_MEAN mode for a chunk that is one block, as uint16."""
+    d = np.diff(chunk.astype(np.int64), axis=0, prepend=0)
+    c = d.shape[1]
+    group = np.zeros(c, int) if mode == bd.Deltazz.TIME_MEAN else (np.arange(c) % 24) // 2
+    out = d.copy()
+    for g in np.unique(group):
+        idx = np.flatnonzero(group == g)
+        first = np.cumsum(d[:, idx], axis=1)
+        for k in range(1, len(idx)):
+            m = k.bit_length() - 1
+            out[:, idx[k]] -= first[:, (1 << m) - 1] >> m
+    out = out.astype(np.int16).astype(np.int32)
+    return ((out << 1) ^ (out >> 15)).astype(np.uint16)
+
+
+@pytest.mark.parametrize("mode", [bd.Deltazz.TIME_MEAN, bd.Deltazz.TIME_SLOT_MEAN])
+@pytest.mark.parametrize("width", [1, 2, 5, 23, 24, 25, 33, 64, 97, 384, 385])
+def test_mean_modes_follow_the_documented_rule(mode, width):
+    # Round trips cannot tell whether encoder and decoder share a wrong predictor (a tile boundary off by one, a
+    # wrong group), so compare the filter's output with the rule written out above. Compressing that output with a
+    # shuffle alone must give a frame of the same size as the filter followed by the same shuffle.
+    data = ephys_like(1000, width)
+    frame = bd.encode_chunk(data, (1000, width), filters_meta=(mode,))
+    ref = bd.encode_chunk(mean_reference(data, mode), (1000, width), filters=(bd.Filter.SHUFFLE,))
+    assert len(frame) == len(ref)
+
+
 def test_sampled_mode_schedule(tmp_path):
     # write_dataset by default tries both modes on every trial_every-th chunk and keeps the winner for the chunks up
     # to the next trial. Here independent channels (plain difference wins) are followed by shared ones (Haar wins),
@@ -184,13 +235,13 @@ def test_unknown_mode_is_rejected():
     # their codes 8 bytes later, in the chunk header (offsets 0x10 and 0x18) and in the frame header.
     data = ephys_like(2000, 16)
     with pytest.raises(RuntimeError):
-        bd.encode_chunk(data, (1000, 16), filters_meta=(2,))
+        bd.encode_chunk(data, (1000, 16), filters_meta=(4,))
     frame = bytearray(bd.encode_chunk(data, (1000, 16), filters_meta=(bd.Deltazz.TIME_HAAR,)))
     codes = bytes([bd.Filter.DELTAZZ, bd.Filter.SHUFFLE, 0, 0, 0, 0])
     starts = [i for i in range(len(frame) - 14) if frame[i:i + 6] == codes and frame[i + 8] == 1]
     assert starts
     for i in starts:
-        frame[i + 8] = 2
+        frame[i + 8] = 4
     with pytest.raises(RuntimeError):
         bd.decode_chunk(bytes(frame), data.shape, data.dtype)
 
