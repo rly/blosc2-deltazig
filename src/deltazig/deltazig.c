@@ -37,13 +37,13 @@
   transforms the first m + (n & 1) positions.
 **********************************************************************/
 
-#include "deltazz.h"
+#include "deltazig.h"
 #include "b2nd.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-enum { DELTAZZ_TIME = 0, DELTAZZ_TIME_HAAR = 1, DELTAZZ_TIME_MEAN = 2, DELTAZZ_TIME_SLOT_MEAN = 3 };
+enum { DELTAZIG_TIME = 0, DELTAZIG_TIME_HAAR = 1, DELTAZIG_TIME_MEAN = 2, DELTAZIG_TIME_SLOT_MEAN = 3 };
 enum { SLOT_GROUPS = 12 };
 
 /* Elements per row of a block, from the "b2nd" metalayer, or -1 if there is none. */
@@ -90,7 +90,7 @@ static int haar_levels(int64_t s, int64_t *ns) {
    level and writes zigzagged high values straight to the output; the backward transform unzigzags high values as it
    reads them and fuses the running sum into the last level. Low values pass between levels in two scratch buffers
    of s / 2 + 1 items. */
-#define DELTAZZ_IMPL(U, S, BITS)                                                                       \
+#define DELTAZIG_IMPL(U, S, BITS)                                                                       \
   static inline U zz_##BITS(U v) { return (U) ((v << 1) ^ (U) -(v >> (BITS - 1))); }                \
   static inline U unzz_##BITS(U u) { return (U) ((u >> 1) ^ (U) -(u & 1)); }                         \
   /* Arithmetic shift right by one, on the two's complement value held in U. */                     \
@@ -290,39 +290,39 @@ static int haar_levels(int64_t s, int64_t *ns) {
     }                                                                                                               \
   }
 
-DELTAZZ_IMPL(uint8_t, int8_t, 8)
-DELTAZZ_IMPL(uint16_t, int16_t, 16)
-DELTAZZ_IMPL(uint32_t, int32_t, 32)
-DELTAZZ_IMPL(uint64_t, int64_t, 64)
+DELTAZIG_IMPL(uint8_t, int8_t, 8)
+DELTAZIG_IMPL(uint16_t, int16_t, 16)
+DELTAZIG_IMPL(uint32_t, int32_t, 32)
+DELTAZIG_IMPL(uint64_t, int64_t, 64)
 
 static int run(const uint8_t *input, uint8_t *output, int32_t length, int32_t typesize, int32_t stride,
                uint8_t mode, int forward) {
   if (typesize != 1 && typesize != 2 && typesize != 4 && typesize != 8) {
-    BLOSC_TRACE_ERROR("deltazz supports typesizes 1, 2, 4 and 8, not %d", typesize);
+    BLOSC_TRACE_ERROR("deltazig supports typesizes 1, 2, 4 and 8, not %d", typesize);
     return BLOSC2_ERROR_FAILURE;
   }
   if (stride < 1) {
-    BLOSC_TRACE_ERROR("deltazz needs the block shape from the b2nd metalayer of a super-chunk");
+    BLOSC_TRACE_ERROR("deltazig needs the block shape from the b2nd metalayer of a super-chunk");
     return BLOSC2_ERROR_FAILURE;
   }
-  if (mode > DELTAZZ_TIME_SLOT_MEAN) {
-    BLOSC_TRACE_ERROR("deltazz mode %d is not supported by this version", mode);
+  if (mode > DELTAZIG_TIME_SLOT_MEAN) {
+    BLOSC_TRACE_ERROR("deltazig mode %d is not supported by this version", mode);
     return BLOSC2_ERROR_FAILURE;
   }
   int64_t n = length / typesize;
   int64_t rows = n / stride;
   /* B2ND blocks always hold whole rows. A buffer that does not (which the filter only sees outside B2ND) is
      differenced without a transform across rows, in both directions alike. */
-  if (mode == DELTAZZ_TIME || stride < 2 || rows == 0 || n % stride != 0) {
+  if (mode == DELTAZIG_TIME || stride < 2 || rows == 0 || n % stride != 0) {
     switch (typesize) {
       case 1: (forward ? fwd_8 : bwd_8)(input, output, n, stride); break;
       case 2: (forward ? fwd_16 : bwd_16)(input, output, n, stride); break;
       case 4: (forward ? fwd_32 : bwd_32)(input, output, n, stride); break;
       default: (forward ? fwd_64 : bwd_64)(input, output, n, stride); break;
     }
-  } else if (mode == DELTAZZ_TIME_MEAN || mode == DELTAZZ_TIME_SLOT_MEAN) {
+  } else if (mode == DELTAZIG_TIME_MEAN || mode == DELTAZIG_TIME_SLOT_MEAN) {
     /* Tiles of 32 elements of one group, or of 24 elements holding 2 of each of the 12 slot groups. */
-    int P = mode == DELTAZZ_TIME_MEAN ? 32 : 24, W = mode == DELTAZZ_TIME_MEAN ? 32 : 2;
+    int P = mode == DELTAZIG_TIME_MEAN ? 32 : 24, W = mode == DELTAZIG_TIME_MEAN ? 32 : 2;
     void *acc = malloc((size_t) P * (sizeof(int64_t) + 8));
     if (acc == NULL) {
       return BLOSC2_ERROR_MEMORY_ALLOC;
@@ -365,13 +365,13 @@ static int run(const uint8_t *input, uint8_t *output, int32_t length, int32_t ty
   return BLOSC2_ERROR_SUCCESS;
 }
 
-int deltazz_forward(const uint8_t *input, uint8_t *output, int32_t length, uint8_t meta,
+int deltazig_forward(const uint8_t *input, uint8_t *output, int32_t length, uint8_t meta,
                     blosc2_cparams *cparams, uint8_t id) {
   BLOSC_UNUSED_PARAM(id);
   return run(input, output, length, cparams->typesize, block_stride(cparams->schunk), meta, 1);
 }
 
-int deltazz_backward(const uint8_t *input, uint8_t *output, int32_t length, uint8_t meta,
+int deltazig_backward(const uint8_t *input, uint8_t *output, int32_t length, uint8_t meta,
                      blosc2_dparams *dparams, uint8_t id) {
   BLOSC_UNUSED_PARAM(id);
   return run(input, output, length, dparams->typesize, block_stride(dparams->schunk), meta, 0);

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build c-blosc2 with the deltazz filter (and the optional fast narrow-block copy), the HDF5-Blosc2 filter plugin
+# Build c-blosc2 with the deltazig filter (and the optional fast narrow-block copy), the HDF5-Blosc2 filter plugin
 # linked against it, and the b2chunk library that compresses and decompresses single chunks.
 #
 # Sources come from hdf5plugin at a pinned release, which vendors c-blosc2, the HDF5-Blosc2 filter and lz4, so the
@@ -15,7 +15,7 @@ HDF5PLUGIN_TAG=v7.1.0  # vendors c-blosc2 3.3.2
 REPO=$(cd "$(dirname "$0")" && pwd)
 PREFIX=${1:-${CONDA_PREFIX:?set CONDA_PREFIX or pass the HDF5/zstd/zlib prefix}}
 BUILD=$REPO/build
-LIBDIR=$REPO/python/blosc2_deltazz/lib
+LIBDIR=$REPO/python/blosc2_deltazig/lib
 mkdir -p "$BUILD" "$LIBDIR/plugin"
 
 if [ ! -d "$BUILD/hdf5plugin" ]; then
@@ -24,7 +24,7 @@ fi
 rm -rf "$BUILD/c-blosc2" "$BUILD/HDF5-Blosc2" "$BUILD/obj"
 cp -R "$BUILD/hdf5plugin/lib/c-blosc2" "$BUILD/c-blosc2"
 cp -R "$BUILD/hdf5plugin/lib/HDF5-Blosc2" "$BUILD/HDF5-Blosc2"
-cp -R "$REPO/src/deltazz" "$BUILD/c-blosc2/plugins/filters/deltazz"
+cp -R "$REPO/src/deltazig" "$BUILD/c-blosc2/plugins/filters/deltazig"
 (cd "$BUILD/c-blosc2" && for p in "$REPO"/patches/*.patch; do patch -s -p1 < "$p"; done)
 
 case "$(uname -s)" in
@@ -49,14 +49,14 @@ for f in $SRCS; do
   cc $CFLAGS $INC -c "$f" -o "$o" &
 done
 wait
-rm -f "$BUILD/libblosc2_deltazz.a"
-ar rcs "$BUILD/libblosc2_deltazz.a" "$BUILD"/obj/*.o
+rm -f "$BUILD/libblosc2_deltazig.a"
+ar rcs "$BUILD/libblosc2_deltazig.a" "$BUILD"/obj/*.o
 
 LINK="-L$PREFIX/lib -lzstd -lz -Wl,-rpath,$PREFIX/lib"
 cc -O3 -std=gnu99 -fPIC -shared $INC -I"$BUILD/HDF5-Blosc2/src" \
   "$BUILD/HDF5-Blosc2/src/blosc2_filter.c" "$BUILD/HDF5-Blosc2/src/blosc2_plugin.c" \
-  "$BUILD/libblosc2_deltazz.a" -L"$PREFIX/lib" -lhdf5 $LINK \
-  -o "$LIBDIR/plugin/libh5blosc2_deltazz.$SHLIB_EXT"
-cc -O3 -std=gnu99 -fPIC -shared $INC "$REPO/src/b2chunk.c" "$BUILD/libblosc2_deltazz.a" $LINK \
+  "$BUILD/libblosc2_deltazig.a" -L"$PREFIX/lib" -lhdf5 $LINK \
+  -o "$LIBDIR/plugin/libh5blosc2_deltazig.$SHLIB_EXT"
+cc -O3 -std=gnu99 -fPIC -shared $INC "$REPO/src/b2chunk.c" "$BUILD/libblosc2_deltazig.a" $LINK \
   -o "$LIBDIR/libb2chunk.$SHLIB_EXT"
-echo "Built $LIBDIR/plugin/libh5blosc2_deltazz.$SHLIB_EXT and $LIBDIR/libb2chunk.$SHLIB_EXT"
+echo "Built $LIBDIR/plugin/libh5blosc2_deltazig.$SHLIB_EXT and $LIBDIR/libb2chunk.$SHLIB_EXT"

@@ -1,19 +1,19 @@
-"""Write HDF5 datasets compressed with Blosc2 and the deltazz filter, and read them through h5py.
+"""Write HDF5 datasets compressed with Blosc2 and the deltazig filter, and read them through h5py.
 
 The filter replaces each value with its difference from the value one step back along the first axis of its Blosc2
 block, then zigzag-encodes the difference. For a (time, channels) recording stored in blocks that span all channels,
 that is each channel's difference from its previous sample. A byte shuffle and zstd then store the small differences
-compactly. The filter's meta value (see :class:`Deltazz`) can add a transform across each row of differences, an
+compactly. The filter's meta value (see :class:`Deltazig`) can add a transform across each row of differences, an
 integer Haar transform or a running mean, which removes signals shared by channels.
 
 Reading: set the environment variable HDF5_PLUGIN_PATH to :data:`PLUGIN_DIR` before h5py first uses a Blosc2
 dataset, and do not import hdf5plugin in the same process, so that HDF5 loads this build of the Blosc2 filter, which
-knows the deltazz filter. :func:`use_plugin` does the first part.
+knows the deltazig filter. :func:`use_plugin` does the first part.
 
 Writing: :func:`write_dataset` compresses each chunk with the bundled encoder and stores it with a direct chunk write,
 because the HDF5-Blosc2 filter's own settings cannot name extra Blosc2 filters or a block shape.
 
-The deltazz filter ID (37) is not registered with the Blosc project. Files written with it can only be read with
+The deltazig filter ID (37) is not registered with the Blosc project. Files written with it can only be read with
 this build and are meant for benchmarking.
 """
 import ctypes
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["PLUGIN_DIR", "CHUNK_LIB", "BLOSC2_HDF5_FILTER_ID", "Codec", "Filter", "Deltazz", "ModeSampler",
+__all__ = ["PLUGIN_DIR", "CHUNK_LIB", "BLOSC2_HDF5_FILTER_ID", "Codec", "Filter", "Deltazig", "ModeSampler",
            "use_plugin", "encode_chunk", "decode_chunk", "decode_slice", "default_blocks", "stored_blocks",
            "time_blocks", "write_dataset"]
 
@@ -43,11 +43,11 @@ class Codec:
 class Filter:
     NOFILTER, SHUFFLE, BITSHUFFLE, DELTA, TRUNC_PREC = 0, 1, 2, 3, 4
     BYTEDELTA = 35
-    DELTAZZ = 37
+    DELTAZIG = 37
 
 
-class Deltazz:
-    """Meta values of the deltazz filter, given in ``filters_meta`` at the position of ``Filter.DELTAZZ``.
+class Deltazig:
+    """Meta values of the deltazig filter, given in ``filters_meta`` at the position of ``Filter.DELTAZIG``.
 
     TIME takes the difference along the first axis of each block. TIME_HAAR then applies an integer Haar transform
     across each row of differences (all elements of a block that share one index along the first axis), so that a
@@ -75,7 +75,7 @@ class Deltazz:
 def use_plugin():
     """Point HDF5 at this build's Blosc2 filter. Call before h5py first reads or writes a Blosc2 dataset."""
     if "hdf5plugin" in sys.modules:
-        raise RuntimeError("hdf5plugin is imported, so HDF5 would use its Blosc2 filter, which lacks deltazz")
+        raise RuntimeError("hdf5plugin is imported, so HDF5 would use its Blosc2 filter, which lacks deltazig")
     os.environ["HDF5_PLUGIN_PATH"] = str(PLUGIN_DIR)
 
 
@@ -106,7 +106,7 @@ def _chunk_lib():
 def _check_chunk(dtype, ndim, blocks):
     """Raise unless Blosc2 can compress chunks of this dtype and rank in blocks of this shape.
 
-    The dtype must be numeric with 1, 2, 4 or 8 bytes per value, the typesizes that the deltazz filter supports. The
+    The dtype must be numeric with 1, 2, 4 or 8 bytes per value, the typesizes that the deltazig filter supports. The
     rank must be 1 to B2ND_MAX_DIM, the size of the shape arrays in b2nd and in b2enc. Every block length must be an
     integer of at least 1, and a block must fit in BLOSC2_MAXBLOCKSIZE bytes.
     """
@@ -127,27 +127,27 @@ def _check_chunk(dtype, ndim, blocks):
                          f"{_BLOSC2_MAXBLOCKSIZE}")
 
 
-def encode_chunk(chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None, codec=Codec.ZSTD,
+def encode_chunk(chunk, blocks, filters=(Filter.DELTAZIG, Filter.SHUFFLE), filters_meta=None, codec=Codec.ZSTD,
                  clevel=1):
     """Compress one chunk into a Blosc2 B2ND frame, the form the HDF5-Blosc2 filter stores, single-threaded.
 
     blocks is the Blosc2 block shape; filters (at most 6) run in order before the codec, each with the meta value at
-    the same position of filters_meta (0 if omitted). At the position of Filter.DELTAZZ, Deltazz.AUTO compresses the
-    chunk with Deltazz.TIME and with Deltazz.TIME_HAAR and returns the smaller frame.
+    the same position of filters_meta (0 if omitted). At the position of Filter.DELTAZIG, Deltazig.AUTO compresses the
+    chunk with Deltazig.TIME and with Deltazig.TIME_HAAR and returns the smaller frame.
     """
     chunk = np.ascontiguousarray(chunk)
     _check_chunk(chunk.dtype, chunk.ndim, blocks)
     if len(filters) > 6:
         raise ValueError("Blosc2 allows at most 6 filters")
     meta = list(filters_meta or [])
-    if Deltazz.SAMPLED in meta:
-        raise ValueError("Deltazz.SAMPLED chooses a mode over a sequence of chunks; use write_dataset or ModeSampler")
-    if Deltazz.AUTO in meta:
-        i = meta.index(Deltazz.AUTO)
-        if i >= len(filters) or filters[i] != Filter.DELTAZZ:
-            raise ValueError("Deltazz.AUTO must be at the position of Filter.DELTAZZ in filters")
+    if Deltazig.SAMPLED in meta:
+        raise ValueError("Deltazig.SAMPLED chooses a mode over a sequence of chunks; use write_dataset or ModeSampler")
+    if Deltazig.AUTO in meta:
+        i = meta.index(Deltazig.AUTO)
+        if i >= len(filters) or filters[i] != Filter.DELTAZIG:
+            raise ValueError("Deltazig.AUTO must be at the position of Filter.DELTAZIG in filters")
         frames = [encode_chunk(chunk, blocks, filters, meta[:i] + [mode] + meta[i + 1:], codec, clevel)
-                  for mode in (Deltazz.TIME, Deltazz.TIME_HAAR)]
+                  for mode in (Deltazig.TIME, Deltazig.TIME_HAAR)]
         return min(frames, key=len)
     shape = np.array(chunk.shape, dtype=np.int64)
     bs = np.array(blocks, dtype=np.int32)
@@ -237,9 +237,9 @@ def time_blocks(chunk_shape, rows=2000):
 
 
 class ModeSampler:
-    """Choose the deltazz mode for a sequence of chunks by trying several modes on some of them.
+    """Choose the deltazig mode for a sequence of chunks by trying several modes on some of them.
 
-    The chunk at position index is compressed in each of modes (by default Deltazz.TIME and Deltazz.TIME_HAAR) when
+    The chunk at position index is compressed in each of modes (by default Deltazig.TIME and Deltazig.TIME_HAAR) when
     index is a multiple of every, and the mode that gave the smallest chunk is used for it and for the chunks that
     follow, up to the next trial. Encoding then takes about 1 + (len(modes) - 1) / every times as long as in one fixed
     mode. Which mode compresses better depends mostly on the
@@ -252,7 +252,7 @@ class ModeSampler:
     order, starting at 0.
     """
 
-    def __init__(self, every=64, modes=(Deltazz.TIME, Deltazz.TIME_HAAR)):
+    def __init__(self, every=64, modes=(Deltazig.TIME, Deltazig.TIME_HAAR)):
         if every < 1:
             raise ValueError("every must be at least 1")
         if not modes:
@@ -261,16 +261,16 @@ class ModeSampler:
         self.modes = tuple(modes)
         self.mode = self.modes[0]
 
-    def encode(self, index, chunk, blocks, filters=(Filter.DELTAZZ, Filter.SHUFFLE), filters_meta=None,
+    def encode(self, index, chunk, blocks, filters=(Filter.DELTAZIG, Filter.SHUFFLE), filters_meta=None,
                codec=Codec.ZSTD, clevel=1):
-        """Compress one chunk as :func:`encode_chunk` does, with the deltazz mode chosen by this sampler.
+        """Compress one chunk as :func:`encode_chunk` does, with the deltazig mode chosen by this sampler.
 
-        The entry of filters_meta at the position of Filter.DELTAZZ is replaced by the chosen mode.
+        The entry of filters_meta at the position of Filter.DELTAZIG is replaced by the chosen mode.
         """
         filters = list(filters)
-        if Filter.DELTAZZ not in filters:
-            raise ValueError("ModeSampler needs Filter.DELTAZZ in filters")
-        i = filters.index(Filter.DELTAZZ)
+        if Filter.DELTAZIG not in filters:
+            raise ValueError("ModeSampler needs Filter.DELTAZIG in filters")
+        i = filters.index(Filter.DELTAZIG)
         meta = list(filters_meta or [])
         meta += [0] * (len(filters) - len(meta))
 
@@ -285,15 +285,15 @@ class ModeSampler:
         return enc(self.mode)
 
 
-def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZZ, Filter.SHUFFLE),
+def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZIG, Filter.SHUFFLE),
                   filters_meta=None, codec=Codec.ZSTD, clevel=1, trial_every=64):
     """Create group[name] holding data, chunked as chunks, every chunk written directly in Blosc2 B2ND form.
 
     blocks is the Blosc2 block shape, :func:`time_blocks` of chunks if None. Edge chunks are padded with zeros to the
     full chunk shape, as the HDF5-Blosc2 filter expects. filters_meta is as in :func:`encode_chunk`, and also accepts
-    Deltazz.SAMPLED at the position of Filter.DELTAZZ, which chooses the deltazz mode with a :class:`ModeSampler`
+    Deltazig.SAMPLED at the position of Filter.DELTAZIG, which chooses the deltazig mode with a :class:`ModeSampler`
     that tries both modes on every trial_every-th chunk, in the order in which chunks are written (C order of the
-    chunk grid). With filters_meta None, Deltazz.SAMPLED is used if filters include Filter.DELTAZZ, and 0 for every
+    chunk grid). With filters_meta None, Deltazig.SAMPLED is used if filters include Filter.DELTAZIG, and 0 for every
     other filter.
 
     data can be anything with shape and dtype that can be sliced, such as an h5py dataset or a memory map, and is read
@@ -301,8 +301,8 @@ def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZ
     deleted and the exception is raised again, so a dataset is never left with chunks missing.
 
     The filter settings stored with the dataset are those of plain Blosc2 (a byte shuffle and codec), because the
-    HDF5-Blosc2 filter has no setting for deltazz. A later write through h5py therefore compresses each chunk it
-    changes without deltazz. The values stay correct, because every chunk records its own filters.
+    HDF5-Blosc2 filter has no setting for deltazig. A later write through h5py therefore compresses each chunk it
+    changes without deltazig. The values stay correct, because every chunk records its own filters.
     """
     if not (hasattr(data, "shape") and hasattr(data, "dtype")):
         data = np.asarray(data)
@@ -312,13 +312,13 @@ def write_dataset(group, name, data, chunks, blocks=None, filters=(Filter.DELTAZ
     _check_chunk(dtype, len(shape), blocks)
     filters = list(filters)
     meta = list(filters_meta or [])
-    if filters_meta is None and Filter.DELTAZZ in filters:
+    if filters_meta is None and Filter.DELTAZIG in filters:
         meta = [0] * len(filters)
-        meta[filters.index(Filter.DELTAZZ)] = Deltazz.SAMPLED
-    sampler = ModeSampler(trial_every) if Deltazz.SAMPLED in meta else None
-    if sampler is not None and (Filter.DELTAZZ not in filters or meta.index(Deltazz.SAMPLED) !=
-                                filters.index(Filter.DELTAZZ)):
-        raise ValueError("Deltazz.SAMPLED must be at the position of Filter.DELTAZZ in filters")
+        meta[filters.index(Filter.DELTAZIG)] = Deltazig.SAMPLED
+    sampler = ModeSampler(trial_every) if Deltazig.SAMPLED in meta else None
+    if sampler is not None and (Filter.DELTAZIG not in filters or meta.index(Deltazig.SAMPLED) !=
+                                filters.index(Filter.DELTAZIG)):
+        raise ValueError("Deltazig.SAMPLED must be at the position of Filter.DELTAZIG in filters")
     d = group.create_dataset(name, shape=shape, dtype=dtype, chunks=tuple(chunks),
                              compression=BLOSC2_HDF5_FILTER_ID, compression_opts=(0, 0, 0, 0, clevel, 1, codec))
     grid = [range(0, s, c) for s, c in zip(shape, chunks)]

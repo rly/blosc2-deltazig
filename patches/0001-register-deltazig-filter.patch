@@ -4,7 +4,7 @@
      //!< Truncate int precision; positive values in `filters_meta` slot will keep bits;
      //!< negative values will remove (set to zero) bits.
      //!< This is similar to @ref BLOSC_TRUNC_PREC, but for integers instead of floating point data.
-+    BLOSC_FILTER_DELTAZZ = 37,
++    BLOSC_FILTER_DELTAZIG = 37,
 +    //!< Local prototype: delta along the first axis of each block, optionally a Haar transform across each row
 +    //!< (meta 1), then zigzag.
  };
@@ -27,7 +27,7 @@
  #include "ndcell/ndcell.h"
  #include "bytedelta/bytedelta.h"
  #include "int_trunc/int_trunc.h"
-+#include "deltazz/deltazz.h"
++#include "deltazig/deltazig.h"
  #include "blosc-private.h"
  #include "blosc2.h"
  
@@ -35,12 +35,12 @@
    int_trunc.backward = &int_trunc_backward;
    register_filter_private(&int_trunc);
  
-+  blosc2_filter deltazz;
-+  deltazz.id = BLOSC_FILTER_DELTAZZ;
-+  deltazz.name = "deltazz";
-+  deltazz.version = 1;
-+  deltazz.forward = &deltazz_forward;
-+  deltazz.backward = &deltazz_backward;
-+  register_filter_private(&deltazz);
++  blosc2_filter deltazig;
++  deltazig.id = BLOSC_FILTER_DELTAZIG;
++  deltazig.name = "deltazig";
++  deltazig.version = 1;
++  deltazig.forward = &deltazig_forward;
++  deltazig.backward = &deltazig_backward;
++  register_filter_private(&deltazig);
 +
  }

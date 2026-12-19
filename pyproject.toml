@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "blosc2-deltazz"
+name = "blosc2-deltazig"
 version = "0.1.0"
 description = "Blosc2 filter for per-channel time differences in HDF5, with a local build of the HDF5-Blosc2 plugin"
 requires-python = ">=3.10"
@@ -16,7 +16,7 @@ dependencies = ["numpy", "h5py"]
 test = ["pytest"]
 
 [project.urls]
-Repository = "https://github.com/rly/blosc2-deltazz"
+Repository = "https://github.com/rly/blosc2-deltazig"
 
 [tool.setuptools]
 package-dir = { "" = "python" }
@@ -25,4 +25,4 @@ package-dir = { "" = "python" }
 where = ["python"]
 
 [tool.setuptools.package-data]
-blosc2_deltazz = ["lib/*", "lib/plugin/*"]
+blosc2_deltazig = ["lib/*", "lib/plugin/*"]

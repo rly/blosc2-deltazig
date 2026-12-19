@@ -1,4 +1,4 @@
-"""Round trips through the HDF5-Blosc2 filter built with deltazz.
+"""Round trips through the HDF5-Blosc2 filter built with deltazig.
 
 Each case writes chunks with the bundled encoder and reads them back through h5py and the plugin, so the filter's
 forward and backward transforms, its use of the block shape, and the B2ND copy into the chunk are all exercised.
@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 
-import blosc2_deltazz as bd
+import blosc2_deltazig as bd
 
 bd.use_plugin()
 
@@ -28,7 +28,7 @@ def roundtrip(tmp_path, data, chunks, blocks, **kw):
 
 
 def ephys_like(n, c, dtype=np.int16):
-    """Band-limited noise with per-channel offsets, the kind of signal deltazz targets."""
+    """Band-limited noise with per-channel offsets, the kind of signal deltazig targets."""
     x = np.cumsum(RNG.normal(0, 3, (n, c)), axis=0)
     x -= np.convolve(x[:, 0], np.ones(50) / 50, mode="same")[:, None]
     return (x + RNG.integers(-100, 100, c)).astype(dtype)
@@ -37,7 +37,7 @@ def ephys_like(n, c, dtype=np.int16):
 # Block shapes: time-major all channels, one channel, a channel group, and a block length that does not divide the
 # chunk (padded blocks), on a chunk shape that does not divide the data (edge chunks).
 BLOCKS = [(500, 64), (3000, 1), (1000, 16), (700, 64), (128, 8)]
-MODES = [bd.Deltazz.TIME, bd.Deltazz.TIME_HAAR, bd.Deltazz.TIME_MEAN, bd.Deltazz.TIME_SLOT_MEAN]
+MODES = [bd.Deltazig.TIME, bd.Deltazig.TIME_HAAR, bd.Deltazig.TIME_MEAN, bd.Deltazig.TIME_SLOT_MEAN]
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -66,7 +66,7 @@ def test_dtypes_and_extremes(tmp_path, dtype, mode):
 def test_haar_row_lengths(width):
     # Rows of odd length leave an unpaired element at one or more Haar levels, which must be carried to the next.
     data = ephys_like(1000, width)
-    frame = bd.encode_chunk(data, (250, width), filters_meta=(bd.Deltazz.TIME_HAAR,))
+    frame = bd.encode_chunk(data, (250, width), filters_meta=(bd.Deltazig.TIME_HAAR,))
     assert np.array_equal(bd.decode_chunk(frame, data.shape, data.dtype), data)
 
 
@@ -87,7 +87,7 @@ def test_delta_is_per_channel(tmp_path):
     n, c = 12000, 64
     smooth = np.cumsum(RNG.integers(-2, 3, (n, c)), axis=0)
     data = (smooth + RNG.integers(-20000, 20000, c)).astype(np.int16)
-    _, size_delta = roundtrip(tmp_path, data, (6000, c), (2000, c), filters_meta=(bd.Deltazz.TIME,))
+    _, size_delta = roundtrip(tmp_path, data, (6000, c), (2000, c), filters_meta=(bd.Deltazig.TIME,))
     _, size_plain = roundtrip(tmp_path, data, (6000, c), (2000, c), filters=(bd.Filter.SHUFFLE,))
     assert size_delta * 2 < size_plain
 
@@ -98,9 +98,9 @@ def test_narrow_blocks_difference_along_time(tmp_path):
     # with those of blocks that span all channels.
     n, c = 12000, 64
     data = (np.cumsum(RNG.integers(-2, 3, (n, c)), axis=0) + RNG.integers(-20000, 20000, c)).astype(np.int16)
-    _, size_full = roundtrip(tmp_path, data, (6000, c), (2000, c), filters_meta=(bd.Deltazz.TIME,))
+    _, size_full = roundtrip(tmp_path, data, (6000, c), (2000, c), filters_meta=(bd.Deltazig.TIME,))
     for blocks in [(2000, 16), (6000, 1)]:
-        _, size = roundtrip(tmp_path, data, (6000, c), blocks, filters_meta=(bd.Deltazz.TIME,))
+        _, size = roundtrip(tmp_path, data, (6000, c), blocks, filters_meta=(bd.Deltazig.TIME,))
         assert size < 1.1 * size_full, blocks
 
 
@@ -120,14 +120,14 @@ def test_haar_removes_shared_signal():
     shared, indep = shared_and_independent(n, c)
     sizes = {}
     for name, data in [("shared", shared), ("indep", indep)]:
-        for mode in [*MODES, bd.Deltazz.AUTO]:
+        for mode in [*MODES, bd.Deltazig.AUTO]:
             frame = bd.encode_chunk(data, (2000, c), filters_meta=(mode,))
             assert np.array_equal(bd.decode_chunk(frame, data.shape, data.dtype), data)
             sizes[name, mode] = len(frame)
-    assert sizes["shared", bd.Deltazz.TIME_HAAR] * 1.5 < sizes["shared", bd.Deltazz.TIME]
-    assert sizes["shared", bd.Deltazz.AUTO] == sizes["shared", bd.Deltazz.TIME_HAAR]
-    assert sizes["indep", bd.Deltazz.TIME] < sizes["indep", bd.Deltazz.TIME_HAAR]
-    assert sizes["indep", bd.Deltazz.AUTO] == sizes["indep", bd.Deltazz.TIME]
+    assert sizes["shared", bd.Deltazig.TIME_HAAR] * 1.5 < sizes["shared", bd.Deltazig.TIME]
+    assert sizes["shared", bd.Deltazig.AUTO] == sizes["shared", bd.Deltazig.TIME_HAAR]
+    assert sizes["indep", bd.Deltazig.TIME] < sizes["indep", bd.Deltazig.TIME_HAAR]
+    assert sizes["indep", bd.Deltazig.AUTO] == sizes["indep", bd.Deltazig.TIME]
 
 
 def test_mean_modes_remove_shared_signals():
@@ -145,19 +145,19 @@ def test_mean_modes_remove_shared_signals():
             frame = bd.encode_chunk(data, (2000, c), filters_meta=(mode,))
             assert np.array_equal(bd.decode_chunk(frame, data.shape, data.dtype), data)
             sizes[name, mode] = len(frame)
-    assert sizes["shared", bd.Deltazz.TIME_MEAN] * 1.5 < sizes["shared", bd.Deltazz.TIME]
-    assert sizes["shared", bd.Deltazz.TIME_MEAN] < sizes["shared", bd.Deltazz.TIME_HAAR]
-    assert sizes["slot", bd.Deltazz.TIME_SLOT_MEAN] * 1.5 < sizes["slot", bd.Deltazz.TIME_MEAN]
-    sampler = bd.ModeSampler(1, modes=(bd.Deltazz.TIME, bd.Deltazz.TIME_MEAN, bd.Deltazz.TIME_SLOT_MEAN))
+    assert sizes["shared", bd.Deltazig.TIME_MEAN] * 1.5 < sizes["shared", bd.Deltazig.TIME]
+    assert sizes["shared", bd.Deltazig.TIME_MEAN] < sizes["shared", bd.Deltazig.TIME_HAAR]
+    assert sizes["slot", bd.Deltazig.TIME_SLOT_MEAN] * 1.5 < sizes["slot", bd.Deltazig.TIME_MEAN]
+    sampler = bd.ModeSampler(1, modes=(bd.Deltazig.TIME, bd.Deltazig.TIME_MEAN, bd.Deltazig.TIME_SLOT_MEAN))
     sampler.encode(0, by_slot, (2000, c))
-    assert sampler.mode == bd.Deltazz.TIME_SLOT_MEAN
+    assert sampler.mode == bd.Deltazig.TIME_SLOT_MEAN
 
 
 def mean_reference(chunk, mode):
     """The filter's forward transform in TIME_MEAN or TIME_SLOT_MEAN mode for a chunk that is one block, as uint16."""
     d = np.diff(chunk.astype(np.int64), axis=0, prepend=0)
     c = d.shape[1]
-    group = np.zeros(c, int) if mode == bd.Deltazz.TIME_MEAN else (np.arange(c) % 24) // 2
+    group = np.zeros(c, int) if mode == bd.Deltazig.TIME_MEAN else (np.arange(c) % 24) // 2
     out = d.copy()
     for g in np.unique(group):
         idx = np.flatnonzero(group == g)
@@ -169,7 +169,7 @@ def mean_reference(chunk, mode):
     return ((out << 1) ^ (out >> 15)).astype(np.uint16)
 
 
-@pytest.mark.parametrize("mode", [bd.Deltazz.TIME_MEAN, bd.Deltazz.TIME_SLOT_MEAN])
+@pytest.mark.parametrize("mode", [bd.Deltazig.TIME_MEAN, bd.Deltazig.TIME_SLOT_MEAN])
 @pytest.mark.parametrize("width", [1, 2, 5, 23, 24, 25, 33, 64, 97, 384, 385])
 def test_mean_modes_follow_the_documented_rule(mode, width):
     # Round trips cannot tell whether encoder and decoder share a wrong predictor (a tile boundary off by one, a
@@ -189,12 +189,12 @@ def test_sampled_mode_schedule(tmp_path):
     rows, c, blocks = 2000, 64, (1000, 64)
     shared, indep = shared_and_independent(2 * rows, c)
     data = np.concatenate([indep, shared])
-    expected = [bd.Deltazz.TIME, bd.Deltazz.TIME, bd.Deltazz.TIME_HAAR, bd.Deltazz.TIME_HAAR]
+    expected = [bd.Deltazig.TIME, bd.Deltazig.TIME, bd.Deltazig.TIME_HAAR, bd.Deltazig.TIME_HAAR]
     frames = [{mode: bd.encode_chunk(data[k * rows:(k + 1) * rows], blocks, filters_meta=(mode,)) for mode in MODES}
               for k in range(4)]
     # Preconditions: the trial chunks favor the expected modes.
-    assert len(frames[0][bd.Deltazz.TIME]) < len(frames[0][bd.Deltazz.TIME_HAAR])
-    assert len(frames[2][bd.Deltazz.TIME_HAAR]) < len(frames[2][bd.Deltazz.TIME])
+    assert len(frames[0][bd.Deltazig.TIME]) < len(frames[0][bd.Deltazig.TIME_HAAR])
+    assert len(frames[2][bd.Deltazig.TIME_HAAR]) < len(frames[2][bd.Deltazig.TIME])
     with h5py.File(tmp_path / "t.h5", "w") as f:
         bd.write_dataset(f, "x", data, (rows, c), blocks, trial_every=2)
     with h5py.File(tmp_path / "t.h5", "r") as f:
@@ -236,8 +236,8 @@ def test_unknown_mode_is_rejected():
     data = ephys_like(2000, 16)
     with pytest.raises(RuntimeError):
         bd.encode_chunk(data, (1000, 16), filters_meta=(4,))
-    frame = bytearray(bd.encode_chunk(data, (1000, 16), filters_meta=(bd.Deltazz.TIME_HAAR,)))
-    codes = bytes([bd.Filter.DELTAZZ, bd.Filter.SHUFFLE, 0, 0, 0, 0])
+    frame = bytearray(bd.encode_chunk(data, (1000, 16), filters_meta=(bd.Deltazig.TIME_HAAR,)))
+    codes = bytes([bd.Filter.DELTAZIG, bd.Filter.SHUFFLE, 0, 0, 0, 0])
     starts = [i for i in range(len(frame) - 14) if frame[i:i + 6] == codes and frame[i + 8] == 1]
     assert starts
     for i in starts:
@@ -282,12 +282,12 @@ def test_encoder_rejects_ranks_beyond_b2nd():
     # the copy, also when it is called without the checks of encode_chunk. Run in a child process, which a write past
     # the array can abort.
     code = """
-import ctypes, numpy as np, blosc2_deltazz as bd
+import ctypes, numpy as np, blosc2_deltazig as bd
 lib = bd._chunk_lib()
 for ndim in (17, 24, 64):
     x = np.zeros((1,) * (ndim - 1) + (4,), np.int16)
     shape, blocks = np.array(x.shape, np.int64), np.array(x.shape, np.int32)
-    filters, meta = np.array([bd.Filter.DELTAZZ, bd.Filter.SHUFFLE, 0, 0, 0, 0], np.uint8), np.zeros(6, np.uint8)
+    filters, meta = np.array([bd.Filter.DELTAZIG, bd.Filter.SHUFFLE, 0, 0, 0, 0], np.uint8), np.zeros(6, np.uint8)
     out = ctypes.POINTER(ctypes.c_uint8)()
     print(lib.b2enc(x.ctypes.data, x.nbytes, ndim, shape.ctypes.data, blocks.ctypes.data, 2, filters.ctypes.data,
                     meta.ctypes.data, bd.Codec.ZSTD, 1, ctypes.byref(out)), flush=True)
@@ -309,7 +309,7 @@ def test_failed_write_removes_dataset(tmp_path, monkeypatch):
     monkeypatch.setattr(bd, "encode_chunk", fail_on_third)
     with h5py.File(tmp_path / "t.h5", "w") as f:
         with pytest.raises(RuntimeError, match="injected failure"):
-            bd.write_dataset(f, "x", ephys_like(5000, 8), (1000, 8), (500, 8), filters_meta=(bd.Deltazz.TIME,))
+            bd.write_dataset(f, "x", ephys_like(5000, 8), (1000, 8), (500, 8), filters_meta=(bd.Deltazig.TIME,))
         assert "x" not in f
 
 
@@ -338,7 +338,7 @@ def test_write_dataset_reads_one_chunk_at_a_time(tmp_path):
 
 def test_plugin_is_this_build():
     assert os.environ["HDF5_PLUGIN_PATH"] == str(bd.PLUGIN_DIR)
-    assert any(p.name.startswith("libh5blosc2_deltazz") for p in bd.PLUGIN_DIR.iterdir())
+    assert any(p.name.startswith("libh5blosc2_deltazig") for p in bd.PLUGIN_DIR.iterdir())
 
 
 @pytest.mark.parametrize("chunk_shape", [(30000, 384), (2500, 384), (20000, 128), (30000, 32), (3000, 1)])
