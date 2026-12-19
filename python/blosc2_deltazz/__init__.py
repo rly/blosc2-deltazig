@@ -210,7 +210,7 @@ def time_blocks(chunk_shape, rows=2000):
 
     Blosc2 extends a chunk to a whole number of blocks along every dimension and compresses the extension as data.
     Reading and writing an extended chunk is slower than its size alone suggests: in the ephys-lossless-compression
-    benchmark, blocks of 2000 samples by 128 channels, which extend a chunk of 30175 samples by 6%, were decoded 25%
+    benchmark, blocks of 2000 samples by 128 channels, which extend a chunk of 30175 samples by 6%, were decoded 21%
     more slowly than blocks of 1775 samples, which divide it. The block length is therefore the largest divisor of
     the chunk length that is at most `rows`. If that divisor is less than rows / 2, as it is for a chunk length that
     is prime, the chunk is split into ceil(length / rows) blocks of nearly equal length, which extends it by fewer
