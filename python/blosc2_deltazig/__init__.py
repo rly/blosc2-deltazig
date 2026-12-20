@@ -244,7 +244,7 @@ class ModeSampler:
     follow, up to the next trial. Encoding then takes about 1 + (len(modes) - 1) / every times as long as in one fixed
     mode. Which mode compresses better depends mostly on the
     recording: across the recordings of the ephys-lossless-compression benchmark, choosing the mode for every chunk
-    compressed at most 0.2% better than choosing one mode for each segment of 10 or 20 seconds. Repeated trials let
+    compressed at most 0.3% better than choosing one mode for each segment of 10 or 20 seconds. Repeated trials let
     the choice follow a recording whose character changes.
 
     The result for a chunk depends only on the chunk, its index and the last trial at or before that index, so
